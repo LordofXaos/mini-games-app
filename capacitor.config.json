@@ -1,0 +1,11 @@
+{
+  "appId": "com.iamxaos.minigames",
+  "appName": "Mini Игры",
+  "webDir": "www",
+  "server": {
+    "url": "https://iamxaos.pythonanywhere.com/two/",
+    "cleartext": false,
+    "allowNavigation": ["iamxaos.pythonanywhere.com", "cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"]
+  },
+  "android": { "backgroundColor": "#0c0e18" }
+}
