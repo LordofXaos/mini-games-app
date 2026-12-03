@@ -14,6 +14,18 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - run: npm install
       - run: npx cap add android
+      - name: Цвет системных панелей
+        run: |
+          F=android/app/src/main/res/values/styles.xml
+          sed -i -E 's|(<style name="AppTheme.NoActionBar"[^>]*>)|\1\n        <item name="android:navigationBarColor">#0c0e18</item>\n        <item name="android:statusBarColor">#0c0e18</item>|' $F
+          cat $F
+      - name: Иконка приложения
+        continue-on-error: true
+        run: |
+          mkdir -p assets
+          cp icon.png assets/icon-only.png
+          npm install --no-save @capacitor/assets
+          npx capacitor-assets generate --android --iconBackgroundColor '#0c0e18' --iconBackgroundColorDark '#0c0e18'
       - run: npx cap sync android
       - name: Сборка
         working-directory: android
