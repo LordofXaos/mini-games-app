@@ -2,10 +2,25 @@
   "appId": "com.iamxaos.minigames",
   "appName": "Mini Игры",
   "webDir": "www",
-  "server": {
-    "url": "https://iamxaos.pythonanywhere.com/two/",
-    "cleartext": false,
-    "allowNavigation": ["iamxaos.pythonanywhere.com", "cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"]
+  "backgroundColor": "#0c0e18",
+  "android": {
+    "backgroundColor": "#0c0e18"
   },
-  "android": { "backgroundColor": "#0c0e18" }
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "SplashScreen": {
+      "launchShowDuration": 900,
+      "launchAutoHide": true,
+      "backgroundColor": "#0c0e18",
+      "showSpinner": false,
+      "androidScaleType": "CENTER_CROP"
+    },
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#0c0e18",
+      "overlaysWebView": false
+    }
+  }
 }
