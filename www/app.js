@@ -5,9 +5,16 @@
     'use strict';
 
     var SITE = 'https://iamxaos.pythonanywhere.com';
-    var APP_VERSION = '2.0.0';
+    var APP_VERSION = '2.1.0';
     var DB_NAME = 'mg_local_v2';
     var LS_PREFIX = 'mgidb:';
+    var CATALOG_TTL = 60 * 1000; /* автообновление каталога раз в минуту */
+    var ACCOUNT_TTL = 90 * 1000; /* статистика аккаунта при возврате в приложение */
+    /* Для тестов TTL можно переопределить до загрузки app.js: window.MG_CATALOG_TTL = 1500 */
+    function catalogTtl() {
+        var v = Number(window.MG_CATALOG_TTL);
+        return (isFinite(v) && v > 0) ? v : CATALOG_TTL;
+    }
 
     /* Встроенные игры сайта (те же, что в разделе «Офлайн» на сайте). */
     var BUILTIN = [
@@ -36,7 +43,10 @@
         play: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 5.3v13.4L19.5 12z"/></svg>',
         dl: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>',
         check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
-        trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5"/></svg>'
+        trash: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5"/></svg>',
+        user: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M4.8 20c0-3.9 3.2-6.2 7.2-6.2s7.2 2.3 7.2 6.2"/></svg>',
+        refresh: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3.9M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9M20 20v-4h-4"/></svg>',
+        link: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></svg>'
     };
 
     var MP_STUB = '<script>window.Multiplayer={offline:true,ready:false,you:null,isHost:false,players:[],status:"offline",code:null,'
@@ -125,13 +135,19 @@
         detailId: 0,
         downloadingAll: null,
         haptics: true,
-        player: null
+        player: null,
+        accountOpen: false,
+        account: { status: 'guest', loading: false, error: '', data: null, cached: false, at: 0 },
+        localStats: null
     };
     var savingCommunity = {};
     var lastHapticAt = 0;
     var lastBackAt = 0;
     var playerTimeout = null;
     var playerDone = false;
+    var tabBar = null;
+    var autoTimer = null;
+    var glassBuilt = false;
 
     /* ---------- Нативные возможности Capacitor (в браузере почти всё выключено) ---------- */
     var Cap = window.Capacitor || null;
@@ -269,7 +285,8 @@
         renderNet();
         if (v) {
             toast('Соединение восстановлено');
-            if (state.view !== 'profile') loadCatalog(false);
+            if (!state.catalog.length || Date.now() - state.catalogAt >= catalogTtl()) loadCatalog(false, true);
+            if (getSession() && Date.now() - state.account.at >= ACCOUNT_TTL) loadAccount(false);
         } else {
             toast('Нет подключения к интернету');
         }
@@ -296,15 +313,23 @@
     }
 
     /* ---------- Каталог с сайта ---------- */
-    function loadCatalog(manual) {
+    function catalogSignature(list) {
+        try { return JSON.stringify(list); } catch (e) { return String(list && list.length); }
+    }
+
+    function loadCatalog(manual, silent) {
         if (state.catalogLoading) return Promise.resolve();
         if (!state.online) {
             if (manual) toast(state.catalog.length ? 'Нет сети — показан сохранённый каталог' : 'Нет сети, а каталог ещё не сохранён');
             return Promise.resolve();
         }
         state.catalogLoading = true;
-        renderCatalogStatus();
-        if (!state.catalog.length) { renderCatalogGrid(); renderHome(); }
+        var hasList = state.catalog.length > 0;
+        if (!silent || !hasList) {
+            renderCatalogStatus();
+            if (!hasList) { renderCatalogGrid(); renderHome(); }
+        }
+        var prevSig = catalogSignature(state.catalog);
         return fetchWithTimeout(SITE + '/api/get-codes/?_=' + Date.now(), {
             headers: { 'Accept': 'application/json' },
             cache: 'no-store'
@@ -313,20 +338,39 @@
             return res.json();
         }).then(function (list) {
             if (!Array.isArray(list)) throw new Error('bad catalog');
+            var changed = !hasList || catalogSignature(list) !== prevSig;
             state.catalog = list;
             state.catalogAt = Date.now();
             state.catalogSource = 'network';
             state.catalogLoading = false;
-            return dbSet('catalog', { games: list, savedAt: state.catalogAt }).catch(function () {});
-        }).then(function () {
-            renderAll();
-            if (manual) toast('Каталог обновлён');
+            return dbSet('catalog', { games: list, savedAt: state.catalogAt }).catch(function () { }).then(function () {
+                if (changed) {
+                    renderAll();
+                    if (manual) toast('Каталог обновлён');
+                } else {
+                    renderCatalogStatus();
+                    renderProfileMeta();
+                    if (manual) toast('Каталог уже актуален');
+                }
+            });
         }).catch(function () {
             state.catalogLoading = false;
             if (state.catalog.length) state.catalogSource = 'cache';
-            renderAll();
+            if (!silent) renderAll(); else renderCatalogStatus();
             if (manual) toast(state.catalog.length ? 'Нет связи — показан сохранённый каталог' : 'Не удалось загрузить каталог. Проверьте интернет.');
         });
+    }
+
+    /* Автообновление кэша каталога: тихо проверяем раз в минуту.
+       Перерисовываем экраны только если каталог на сайте изменился. */
+    function autoRefreshTick() {
+        if (document.hidden || !state.online || state.catalogLoading || state.player) return;
+        if (Date.now() - state.catalogAt >= catalogTtl()) loadCatalog(false, true);
+    }
+    function startAutoRefresh() {
+        if (autoTimer) clearInterval(autoTimer);
+        var tick = Math.min(5000, Math.max(300, Math.floor(catalogTtl() / 2)));
+        autoTimer = setInterval(autoRefreshTick, tick);
     }
 
     function findGame(id) {
@@ -443,8 +487,9 @@
     }
 
     function renderCatalogStatus() {
-        var el = $('catalogStatus'), btn = $('refreshBtn');
+        var el = $('catalogStatus'), btn = $('refreshBtn'), btn2 = $('catalogRefreshBtn');
         if (btn) btn.classList.toggle('busy', !!state.catalogLoading);
+        if (btn2) btn2.classList.toggle('busy', !!state.catalogLoading);
         if (!el) return;
         if (state.catalogLoading) { el.textContent = 'Загружаю каталог…'; return; }
         if (!state.catalog.length) {
@@ -453,7 +498,7 @@
         }
         var s = 'Игр: ' + state.catalog.length;
         if (state.catalogSource === 'cache') s += ' · сохранённая копия';
-        if (state.catalogAt) s += ' · ' + fmtDateTime(state.catalogAt);
+        if (state.catalogAt) s += ' · ' + fmtDateTime(state.catalogAt) + ' · авто раз в мин.';
         el.textContent = s;
     }
 
@@ -500,7 +545,7 @@
     function fmtSize(entries) {
         var bytes = 0;
         entries.forEach(function (r) { bytes += (r.html ? r.html.length : (r.code ? r.code.length : 0)); });
-        if (bytes < 1024) return Math.max(1, bytes) + ' Б';
+        if (bytes < 1024) return bytes + ' Б';
         if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' КБ';
         return (bytes / (1024 * 1024)).toFixed(1) + ' МБ';
     }
@@ -573,7 +618,7 @@
         var tog = $('hapticsToggle');
         if (tog) tog.checked = !!state.haptics;
         var ci = $('cacheInfo');
-        if (ci) ci.textContent = state.catalogAt ? ('Обновлён ' + fmtDateTime(state.catalogAt)) : 'Ещё не загружался';
+        if (ci) ci.textContent = state.catalogAt ? ('Обновлён ' + fmtDateTime(state.catalogAt) + ' · авто раз в 1 мин') : 'Ещё не загружался';
     }
 
     function renderSheet() {
@@ -591,6 +636,559 @@
         renderOffline();
         renderProfileMeta();
         renderSheet();
+    }
+
+    /* ---------- Локальная статистика устройства (хранится в localStorage) ---------- */
+    var LS_STATS = 'mg_stats_v1';
+    function normalizeStats(s) {
+        s = (s && typeof s === 'object') ? s : {};
+        return {
+            opens: Number(s.opens) || 0,
+            launches: Number(s.launches) || 0,
+            byGame: (s.byGame && typeof s.byGame === 'object' && !Array.isArray(s.byGame)) ? s.byGame : {},
+            days: Array.isArray(s.days) ? s.days.slice(-730) : [],
+            firstAt: Number(s.firstAt) || 0,
+            lastAt: Number(s.lastAt) || 0,
+            lastGame: String(s.lastGame || ''),
+            downloads: Number(s.downloads) || 0
+        };
+    }
+    function readStats() {
+        try {
+            var raw = localStorage.getItem(LS_STATS);
+            if (raw) { state.localStats = normalizeStats(JSON.parse(raw)); return state.localStats; }
+        } catch (e) {}
+        if (!state.localStats) state.localStats = normalizeStats(null);
+        return state.localStats;
+    }
+    function saveStats(s) {
+        state.localStats = s;
+        try { localStorage.setItem(LS_STATS, JSON.stringify(s)); } catch (e) {}
+    }
+    function dayKey() {
+        var d = new Date();
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+    }
+    function statsMarkOpen() {
+        var s = readStats(), now = Date.now(), day = dayKey();
+        s.opens++;
+        s.lastAt = now;
+        if (!s.firstAt) s.firstAt = now;
+        if (s.days.indexOf(day) === -1) s.days.push(day);
+        saveStats(s);
+    }
+    function statsRecordLaunch(key, title) {
+        var s = readStats();
+        s.launches++;
+        s.byGame[key] = (Number(s.byGame[key]) || 0) + 1;
+        s.lastAt = Date.now();
+        s.lastGame = title || key;
+        var day = dayKey();
+        if (s.days.indexOf(day) === -1) s.days.push(day);
+        saveStats(s);
+        renderAccount();
+    }
+    function statsRecordDownload() {
+        var s = readStats();
+        s.downloads++;
+        saveStats(s);
+        renderAccount();
+    }
+    function offlineEntries() {
+        return Object.keys(state.offline).map(function (k) { return state.offline[k]; })
+            .filter(function (r) { return r && r.k; });
+    }
+    function offlineSizeLabel() {
+        var entries = offlineEntries();
+        return entries.length ? fmtSize(entries) : '0 Б';
+    }
+
+    /* ---------- Аккаунт: сессия, запросы к API сайта, кэш снимка ---------- */
+    function getSession() {
+        try {
+            var raw = localStorage.getItem('mg_session');
+            if (!raw) return null;
+            var s = JSON.parse(raw);
+            return (s && s.key) ? s : null;
+        } catch (e) { return null; }
+    }
+    function setSession(s) {
+        try {
+            if (s && s.key) localStorage.setItem('mg_session', JSON.stringify(s));
+            else localStorage.removeItem('mg_session');
+        } catch (e) {}
+    }
+    function accountSnapKey(username) { return 'mg_account_snap:' + String(username || ''); }
+    function readAccountSnap(username) {
+        try {
+            var raw = localStorage.getItem(accountSnapKey(username));
+            if (!raw) return null;
+            var s = JSON.parse(raw);
+            return (s && s.data) ? s : null;
+        } catch (e) { return null; }
+    }
+    function writeAccountSnap(username, data) {
+        try { localStorage.setItem(accountSnapKey(username), JSON.stringify({ at: Date.now(), data: data })); } catch (e) {}
+    }
+
+    /* Запрос к API сайта. В APK идёт через нативный CapacitorHttp: только он умеет
+       вручную отправлять заголовок Cookie (WebView его вырезает у fetch). */
+    function apiCall(path, opts) {
+        opts = opts || {};
+        var url = SITE + path;
+        var method = String(opts.method || 'GET').toUpperCase();
+        var headers = opts.headers || {};
+        var plugin = (NATIVE && Cap.Plugins && Cap.Plugins.CapacitorHttp) ? Cap.Plugins.CapacitorHttp : null;
+        if (plugin && plugin.request) {
+            return ncall(function () {
+                return plugin.request({
+                    url: url, method: method, headers: headers,
+                    data: (method === 'GET' || method === 'HEAD') ? undefined : opts.body,
+                    connectTimeout: 15000, readTimeout: 20000, responseType: 'json'
+                });
+            }).then(function (res) {
+                var data = res && res.data;
+                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) {} }
+                return { status: Number(res && res.status) || 0, data: data };
+            });
+        }
+        /* Браузер (тест/отладка) */
+        var init = { method: method, headers: headers, credentials: 'include', cache: 'no-store' };
+        if (method !== 'GET' && method !== 'HEAD' && opts.body != null) {
+            init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+        }
+        return fetchWithTimeout(url, init, 20000).then(function (res) {
+            return res.text().then(function (text) {
+                var data = text;
+                try { data = JSON.parse(text); } catch (e) {}
+                return { status: res.status, data: data };
+            });
+        });
+    }
+
+    function accountResetGuest(error) {
+        state.account = { status: 'guest', loading: false, error: error || '', data: null, cached: false, at: 0 };
+    }
+
+    function loadAccount(manual) {
+        var s = getSession();
+        if (!s) { accountResetGuest(''); renderAccount(); return Promise.resolve(); }
+        if (state.account.loading) return Promise.resolve();
+        state.account.loading = true;
+        state.account.error = '';
+        renderAccount();
+
+        if (!state.online) {
+            state.account.loading = false;
+            var snapOff = readAccountSnap(s.username);
+            if (!state.account.data && snapOff) {
+                state.account = { status: 'in', loading: false, error: '', data: snapOff.data, cached: true, at: snapOff.at || 0 };
+            } else if (state.account.data) {
+                state.account.cached = true;
+            } else {
+                state.account.error = 'Нет сети — не удалось загрузить статистику аккаунта.';
+            }
+            renderAccount();
+            if (manual) toast('Нет сети — статистика недоступна');
+            return Promise.resolve();
+        }
+
+        return apiCall('/api/app-account/', {
+            headers: { 'Cookie': 'sessionid=' + s.key, 'Accept': 'application/json' }
+        }).then(function (r) {
+            state.account.loading = false;
+            if (r.status === 200 && r.data && r.data.status === 'success') {
+                state.account = { status: 'in', loading: false, error: '', data: r.data, cached: false, at: Date.now() };
+                writeAccountSnap(s.username, r.data);
+                renderAccount();
+                renderAll();
+                if (manual) toast('Статистика обновлена');
+                return;
+            }
+            if (r.status === 401 || r.status === 403) {
+                var oldUser = state.account.data && state.account.data.user ? state.account.data.user.username : s.username;
+                if (oldUser) { try { localStorage.removeItem(accountSnapKey(oldUser)); } catch (e) {} }
+                setSession(null);
+                accountResetGuest('Сессия истекла — войдите снова.');
+                renderAccount();
+                return;
+            }
+            throw new Error((r.data && r.data.message) || ('HTTP ' + r.status));
+        }).catch(function () {
+            state.account.loading = false;
+            var snap = readAccountSnap(s.username);
+            if (!state.account.data && snap) {
+                state.account = { status: 'in', loading: false, error: '', data: snap.data, cached: true, at: snap.at || 0 };
+            } else if (state.account.data) {
+                state.account.cached = true;
+            }
+            if (state.account.data) {
+                state.account.error = 'Нет связи с сайтом — показаны сохранённые данные'
+                    + (state.account.at ? ' от ' + fmtDateTime(state.account.at) : '') + '.';
+            } else {
+                state.account.error = 'Не удалось получить данные аккаунта. Проверьте интернет и попробуйте снова.';
+            }
+            renderAccount();
+            if (manual) toast('Не удалось обновить статистику');
+        });
+    }
+
+    function accountLogin(username, password) {
+        username = String(username || '').trim();
+        password = String(password || '');
+        if (!username || !password) {
+            state.account.error = 'Введите логин и пароль.';
+            renderAccount();
+            return;
+        }
+        if (!state.online) {
+            state.account.error = 'Нужен интернет, чтобы войти в аккаунт.';
+            renderAccount();
+            return;
+        }
+        if (state.account.loading) return;
+        state.account = { status: 'guest', loading: true, error: '', data: null, cached: false, at: 0 };
+        renderAccount();
+        apiCall('/api/app-login/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: { username: username, password: password }
+        }).then(function (r) {
+            if (r.status === 200 && r.data && r.data.status === 'success' && r.data.session) {
+                setSession({ key: r.data.session, username: (r.data.user && r.data.user.username) || username });
+                state.account = { status: 'in', loading: false, error: '', data: null, cached: false, at: 0 };
+                haptic();
+                toast('Вход выполнен');
+                return loadAccount(false);
+            }
+            var msg = (r.data && r.data.message) || ((r.status === 400 || r.status === 401 || r.status === 403)
+                ? 'Неверный логин или пароль.' : 'Не удалось войти (HTTP ' + r.status + ').');
+            throw new Error(msg);
+        }).catch(function (e) {
+            setSession(null);
+            var msg = String((e && e.message) || '');
+            if (!msg || /failed to fetch|network|timeout|load failed/i.test(msg)) msg = 'Нет связи с сайтом. Проверьте интернет.';
+            accountResetGuest(msg);
+            renderAccount();
+        });
+    }
+
+    function accountLogout() {
+        var s = getSession();
+        var uname = state.account.data && state.account.data.user ? state.account.data.user.username : (s && s.username);
+        if (s && state.online) {
+            apiCall('/api/app-logout/', {
+                method: 'POST',
+                headers: { 'Cookie': 'sessionid=' + s.key, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                body: {}
+            }).catch(function () {});
+        }
+        if (uname) { try { localStorage.removeItem(accountSnapKey(uname)); } catch (e) {} }
+        setSession(null);
+        accountResetGuest('');
+        haptic();
+        renderAccount();
+        toast('Вы вышли из аккаунта');
+    }
+
+    /* ---------- Разметка шторки «Об аккаунте» ---------- */
+    function accStat(val, label) {
+        return '<div class="acc-stat"><b>' + esc(val) + '</b><span>' + esc(label) + '</span></div>';
+    }
+    function accLink(url, icon, title, sub) {
+        return '<button type="button" class="acc-link" data-action="open-site" data-url="' + esc(url) + '">'
+            + '<span class="acc-link-ico">' + icon + '</span>'
+            + '<span class="acc-link-text"><span class="acc-link-title">' + esc(title) + '</span>'
+            + '<span class="acc-link-sub">' + esc(sub) + '</span></span>'
+            + '<span class="acc-arrow">↗</span></button>';
+    }
+    function emoIcon(s) {
+        return '<span style="font-size:15px;line-height:1" aria-hidden="true">' + s + '</span>';
+    }
+
+    function localStatsHtml() {
+        var s = readStats();
+        var offCount = offlineEntries().length;
+        return '<div class="acc-section">'
+            + '<div class="acc-sec-head"><h3>На этом устройстве</h3><span>локальная статистика</span></div>'
+            + '<div class="acc-stats">'
+            + accStat(s.launches, 'запусков игр')
+            + accStat(Object.keys(s.byGame).length, 'игр опробовано')
+            + accStat(offCount, 'скачано игр')
+            + accStat(offlineSizeLabel(), 'офлайн-кэш')
+            + accStat(s.days.length, 'дней с приложением')
+            + accStat(s.opens, 'открытий приложения')
+            + '</div>'
+            + (s.lastGame ? '<div class="acc-line">Последняя игра: <b>' + esc(s.lastGame) + '</b>' + (s.lastAt ? ' · ' + fmtDateTime(s.lastAt) : '') + '</div>' : '')
+            + '</div>';
+    }
+
+    function accountGuestHtml() {
+        var a = state.account, loading = !!a.loading;
+        return '<div class="acc-guest">'
+            + '<div class="acc-welcome"><div class="acc-welcome-mark">' + ICON.user + '</div>'
+            + '<div><b>Войдите в аккаунт сайта</b><span>Уровень, серия дней, достижения, задания и рекорды появятся прямо здесь. Логин и пароль — как на iamxaos.pythonanywhere.com.</span></div></div>'
+            + (a.error ? '<div class="acc-error">' + esc(a.error) + '</div>' : '')
+            + '<form class="acc-form" id="accLoginForm" novalidate>'
+            + '<label class="acc-field"><span>Логин</span><input type="text" id="accLoginUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Имя пользователя"' + (loading ? ' disabled' : '') + '></label>'
+            + '<label class="acc-field"><span>Пароль</span><input type="password" id="accLoginPass" name="password" autocomplete="current-password" placeholder="Пароль"' + (loading ? ' disabled' : '') + '></label>'
+            + '<button type="submit" class="btn primary block"' + (loading ? ' disabled' : '') + '>' + (loading ? '<span class="spin sm"></span> Вхожу…' : 'Войти в аккаунт') + '</button>'
+            + '</form>'
+            + '<div class="acc-note">Логин и пароль отправляются только на сайт iamxaos.pythonanywhere.com по HTTPS и в приложении не сохраняются. Без входа доступны каталог и скачанные игры.</div>'
+            + '</div>'
+            + localStatsHtml()
+            + '<div class="acc-links">'
+            + accLink('/account/', emoIcon('↗'), 'Профиль на сайте', 'Вход, смена пароля, безопасность')
+            + accLink('/my-games/', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('/register/', emoIcon('＋'), 'Регистрация на сайте', 'Создать новый аккаунт')
+            + '</div>'
+            + '<div class="acc-swipe-hint">Свайп вправо по шторке или тап по фону — закрыть</div>';
+    }
+
+    function accountInHtml() {
+        var a = state.account, d = a.data || {};
+        var u = d.user || {}, lvl = d.level || {}, rep = d.reputation || {}, season = d.season || {};
+        var ach = d.achievements || {}, games = d.games || {}, me = season.me || {};
+        var html = '';
+
+        html += '<div class="acc-hero">'
+            + '<div class="acc-avatar">' + esc(String(u.username || '?').charAt(0).toUpperCase()) + '</div>'
+            + '<div class="acc-hero-text"><div class="acc-username">' + esc(u.username || 'Игрок') + '</div>'
+            + '<div class="acc-role">' + esc(u.role || 'Игрок') + (u.days != null ? ' · на сайте ' + Number(u.days) + ' дн.' : '') + '</div></div>'
+            + '<button type="button" class="icon-btn glass-btn' + (a.loading ? ' busy' : '') + '" data-action="account-refresh" aria-label="Обновить статистику" title="Обновить статистику">' + ICON.refresh + '</button>'
+            + '</div>';
+
+        if (a.error) html += '<div class="acc-cached">' + esc(a.error) + '</div>';
+        else if (a.cached) html += '<div class="acc-cached">Показаны сохранённые данные' + (a.at ? ' от ' + fmtDateTime(a.at) : '') + '.</div>';
+
+        var lvlNum = Number(lvl.level) || 1;
+        var pct = Math.max(0, Math.min(100, Number(lvl.pct) || 0));
+        html += '<div class="acc-level"><div class="acc-level-top"><span class="acc-lvl-badge">Ур. ' + esc(lvlNum) + '</span>'
+            + '<span>' + esc(Number(lvl.xp) || 0) + ' XP'
+            + (Number(lvl.to_next) > 0 ? ' · до следующего ' + esc(Number(lvl.to_next)) + ' XP' : ' · максимум')
+            + '</span></div>'
+            + '<div class="acc-bar"><i style="width:' + pct + '%"></i></div></div>';
+
+        var seasonVal = me.rank ? '#' + me.rank : '—';
+        html += '<div class="acc-section"><div class="acc-sec-head"><h3>Статистика</h3><span>' + esc(d.date || '') + '</span></div>'
+            + '<div class="acc-stats">'
+            + accStat(Number(d.streak) || 0, 'серия дней')
+            + accStat(Number(rep.score) || 0, rep.title || 'репутация')
+            + accStat((Number(ach.done) || 0) + '/' + (Number(ach.total) || 0), 'достижения')
+            + accStat(Number(games.approved) || 0, 'одобрено игр')
+            + accStat(Number(games.views) || 0, 'просмотров игр')
+            + accStat(seasonVal, 'место в сезоне' + (season.players ? ' из ' + season.players : ''))
+            + '</div>'
+            + '<div class="acc-line">Очки сезона: <b>' + (Number(me.points) || 0) + '</b>'
+            + (season.number ? ' · неделя #' + Number(season.number) : '')
+            + (season.days_left ? ' · до конца ' + Number(season.days_left) + ' дн.' : '')
+            + ' · репутация: <b>' + esc(rep.title || 'Новичок') + '</b></div>'
+            + '<div class="acc-line">Игр автора: <b>' + (Number(games.total) || 0) + '</b> (одобрено ' + (Number(games.approved) || 0)
+            + ', на проверке ' + (Number(games.pending) || 0) + ', черновиков ' + (Number(games.draft) || 0) + ')</div>'
+            + '</div>';
+
+        var tasks = Array.isArray(d.tasks) ? d.tasks : [];
+        if (tasks.length) {
+            html += '<div class="acc-section"><div class="acc-sec-head"><h3>Задания на сегодня</h3><span>'
+                + (Number(d.tasks_done) || 0) + '/' + (Number(d.tasks_total) || tasks.length) + ' выполнено</span></div>';
+            tasks.forEach(function (t) {
+                var goal = Math.max(1, Number(t.goal) || 1), done = Number(t.done) || 0;
+                var p = Math.min(100, Math.round(done / goal * 100));
+                html += '<div class="acc-task' + (done >= goal ? ' done' : '') + '">'
+                    + '<div class="acc-task-top"><b>' + esc(t.title || 'Задание') + '</b><span>' + done + '/' + goal + ' · +' + (Number(t.xp) || 0) + ' XP</span></div>'
+                    + '<div class="acc-bar sm"><i style="width:' + p + '%"></i></div>'
+                    + (t.hint ? '<div class="acc-task-hint">' + esc(t.hint) + '</div>' : '')
+                    + '</div>';
+            });
+            html += '</div>';
+        }
+
+        var achItems = Array.isArray(ach.items) ? ach.items : [];
+        if (achItems.length) {
+            html += '<div class="acc-section"><div class="acc-sec-head"><h3>Достижения</h3><span>'
+                + (Number(ach.done) || 0) + ' из ' + (Number(ach.total) || achItems.length) + '</span></div>';
+            achItems.forEach(function (x) {
+                html += '<div class="acc-ach' + (x.done ? ' done' : '') + '">'
+                    + '<span class="acc-ach-dot">' + (x.done ? ICON.check : '') + '</span>'
+                    + '<div class="acc-ach-text"><b>' + esc(x.title || '') + '</b><span>' + esc(x.desc || '') + '</span></div>'
+                    + (x.multi ? '<em>' + (Number(x.cur) || 0) + '/' + (Number(x.target) || 1) + '</em>' : '')
+                    + '</div>';
+            });
+            html += '</div>';
+        }
+
+        var bs = Array.isArray(d.builtin_scores) ? d.builtin_scores : [];
+        var cs = Array.isArray(d.custom_scores) ? d.custom_scores : [];
+        html += '<div class="acc-section"><div class="acc-sec-head"><h3>Рекорды</h3><span>встроенные и игры сообщества</span></div>';
+        if (!bs.length && !cs.length) {
+            html += '<div class="acc-empty">Рекордов пока нет. Сыграйте во встроенную игру и попадите в таблицу лидеров.</div>';
+        }
+        bs.forEach(function (r) {
+            html += '<div class="acc-rec"><span class="acc-rec-rank">' + (r.rank ? '#' + Number(r.rank) : '★') + '</span>'
+                + '<span class="acc-rec-name">' + esc(r.title || r.game_key || 'Игра') + '</span>'
+                + '<span class="acc-rec-score">' + (Number(r.score) || 0) + '</span></div>';
+        });
+        cs.forEach(function (r) {
+            html += '<div class="acc-rec"><span class="acc-rec-rank">' + emoIcon('🎮') + '</span>'
+                + '<span class="acc-rec-name">' + esc(r.name || 'Игра сообщества') + '</span>'
+                + '<span class="acc-rec-score">' + (Number(r.score) || 0) + '</span></div>';
+        });
+        html += '</div>';
+
+        html += localStatsHtml();
+        html += '<div class="acc-links">'
+            + accLink('/account/', emoIcon('↗'), 'Профиль на сайте', 'Смена пароля, безопасность, все разделы')
+            + accLink('/my-games/', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('/two/', emoIcon('🌐'), 'Открыть сайт', 'iamxaos.pythonanywhere.com')
+            + '</div>'
+            + '<button type="button" class="btn ghost block acc-logout" data-action="account-logout">Выйти из аккаунта</button>'
+            + '<div class="acc-swipe-hint">Свайп вправо по шторке или тап по фону — закрыть</div>';
+        return html;
+    }
+
+    function renderAccount() {
+        var body = $('accountBody'), head = $('accountHeadTitle');
+        var s = getSession(), a = state.account;
+        var logged = !!(s && a.data);
+        var title = (a.data && a.data.user && a.data.user.username) || (s ? (a.loading ? 'Загрузка…' : 'Аккаунт') : 'Гость');
+        if (head) head.textContent = title;
+        var dot = $('accDot'), btn = $('accountBtn');
+        if (dot) dot.hidden = !logged;
+        if (btn) btn.classList.toggle('on', logged);
+
+        var tt = $('accTeaserTitle'), ts = $('accTeaserSub');
+        if (tt && ts) {
+            if (logged) {
+                var d = a.data || {}, u = d.user || {}, lvl = d.level || {}, ach = d.achievements || {};
+                tt.textContent = (u.username || 'Аккаунт') + ' · Ур. ' + (Number(lvl.level) || 1);
+                ts.textContent = 'Серия ' + (Number(d.streak) || 0) + ' дн. · достижения '
+                    + (Number(ach.done) || 0) + '/' + (Number(ach.total) || 0) + ' · нажмите, чтобы открыть';
+            } else if (s && a.loading) {
+                tt.textContent = 'Загрузка аккаунта…';
+                ts.textContent = 'Секунду, получаю статистику с сайта';
+            } else {
+                tt.textContent = 'Об аккаунте';
+                ts.textContent = 'Свайп от правого края экрана или нажмите, чтобы открыть';
+            }
+        }
+
+        if (!body) return;
+        var html;
+        if (logged) html = accountInHtml();
+        else if (s && a.loading) html = '<div class="acc-loading"><span class="spin"></span><span>Загружаю статистику аккаунта…</span></div>';
+        else if (s) html = accountFailHtml(s);
+        else html = accountGuestHtml();
+        body.innerHTML = html;
+    }
+
+    function accountFailHtml(s) {
+        var a = state.account;
+        return '<div class="acc-guest">'
+            + '<div class="acc-error">' + esc(a.error || 'Не удалось загрузить статистику аккаунта.') + '</div>'
+            + '<div class="acc-note">Вы вошли как <b>' + esc(s.username || 'игрок') + '</b>. Можно повторить загрузку или выйти из аккаунта.</div>'
+            + '<button type="button" class="btn primary block' + (a.loading ? ' busy' : '') + '" data-action="account-refresh">' + ICON.refresh + ' Повторить</button>'
+            + '<button type="button" class="btn ghost block" data-action="account-logout">Выйти из аккаунта</button>'
+            + '</div>'
+            + localStatsHtml();
+    }
+
+    function openAccount() {
+        if (state.player) return;
+        closeSheet();
+        haptic();
+        state.accountOpen = true;
+        var d = $('accountDrawer'), b = $('accountBackdrop');
+        if (d) { d.classList.add('open'); d.setAttribute('aria-hidden', 'false'); }
+        if (b) b.classList.add('open');
+        renderAccount();
+        if (getSession() && (state.account.loading || !state.account.data || Date.now() - state.account.at >= ACCOUNT_TTL)) loadAccount(false);
+    }
+    function closeAccount() {
+        if (!state.accountOpen) return;
+        state.accountOpen = false;
+        var d = $('accountDrawer'), b = $('accountBackdrop');
+        if (d) { d.classList.remove('open'); d.setAttribute('aria-hidden', 'true'); }
+        if (b) b.classList.remove('open');
+    }
+
+    /* ---------- Liquid glass: перетекающая капля в нижней панели (порт GlassBar сайта) ---------- */
+    function initGlassBar() {
+        if (glassBuilt) return;
+        var bar = $('tabbar'), ind = $('tabInd');
+        if (!bar || !ind) return;
+        var tabs = bar.querySelectorAll('.tab');
+        if (!tabs.length) return;
+        glassBuilt = true;
+        var reduce = false;
+        try { reduce = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+        var insetV = 5, cur = null;
+
+        function rect(el) {
+            return { l: el.offsetLeft, w: el.offsetWidth, t: el.offsetTop + insetV, h: el.offsetHeight - 2 * insetV };
+        }
+        function put(el) {
+            if (!el || !el.offsetWidth) { ind.style.opacity = '0'; cur = null; return; }
+            var a = rect(el);
+            ind.style.left = a.l + 'px'; ind.style.width = a.w + 'px';
+            ind.style.top = a.t + 'px'; ind.style.height = a.h + 'px';
+            ind.style.opacity = '1'; cur = el;
+        }
+        function move(el) {
+            if (!el) { ind.style.opacity = '0'; cur = null; return; }
+            var b = rect(el);
+            if (!cur || cur === el || reduce || !ind.animate) { put(el); return; }
+            var a = { l: ind.offsetLeft, w: ind.offsetWidth };
+            var l = Math.min(a.l, b.l), rr = Math.max(a.l + a.w, b.l + b.w);
+            ind.style.top = b.t + 'px'; ind.style.height = b.h + 'px';
+            ind.style.left = b.l + 'px'; ind.style.width = b.w + 'px';
+            ind.style.opacity = '1'; cur = el;
+            try {
+                ind.animate([
+                    { left: a.l + 'px', width: a.w + 'px', transform: 'scaleY(1)' },
+                    { left: l + 'px', width: (rr - l) + 'px', transform: 'scaleY(.86)', offset: 0.42 },
+                    { left: b.l + 'px', width: b.w + 'px', transform: 'scaleY(1.06)', offset: 0.78 },
+                    { left: b.l + 'px', width: b.w + 'px', transform: 'scaleY(1)' }
+                ], { duration: 620, easing: 'cubic-bezier(.4,0,.2,1)' });
+            } catch (e) {}
+        }
+        function activeTab() { return bar.querySelector('.tab.on') || tabs[0]; }
+        function place() { put(activeTab()); }
+        function moveActive() { move(activeTab()); }
+        tabBar = { move: moveActive, place: place, refresh: place };
+
+        place();
+        window.addEventListener('resize', place);
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(place).catch(function () {});
+        setTimeout(place, 350);
+    }
+
+    /* ---------- Свайп от правого края открывает шторку «Об аккаунте» ---------- */
+    var swipe = null;
+    function bindAccountSwipe() {
+        document.addEventListener('touchstart', function (e) {
+            if (!e.touches || e.touches.length !== 1) { swipe = null; return; }
+            var t = e.touches[0];
+            if (state.player) { swipe = null; return; }
+            if (state.accountOpen) {
+                var tg = e.target;
+                if (tg && tg.closest && tg.closest('input,textarea,select,button,a,label')) { swipe = null; return; }
+                swipe = { mode: 'close', x: t.clientX, y: t.clientY };
+            } else if (!state.detailId && t.clientX >= (window.innerWidth || 0) - 30) {
+                swipe = { mode: 'open', x: t.clientX, y: t.clientY };
+            } else {
+                swipe = null;
+            }
+        }, { passive: true });
+        document.addEventListener('touchmove', function (e) {
+            if (!swipe || !e.touches || !e.touches.length) return;
+            var t = e.touches[0];
+            var dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+            if (Math.abs(dy) > Math.abs(dx) + 8) { swipe = null; return; }
+            if (swipe.mode === 'open' && dx <= -55) { swipe = null; openAccount(); }
+            else if (swipe.mode === 'close' && dx >= 55) { swipe = null; closeAccount(); }
+        }, { passive: true });
+        document.addEventListener('touchend', function () { swipe = null; }, { passive: true });
+        document.addEventListener('touchcancel', function () { swipe = null; }, { passive: true });
     }
 
     /* ---------- Подробности игры (шторка) ---------- */
@@ -693,6 +1291,7 @@
             var rec = makeBuiltinRecord(b, html);
             return dbSet(rec.k, rec).then(function () {
                 state.offline[rec.k] = rec;
+                statsRecordDownload();
                 haptic();
                 renderAll();
                 toast('«' + b.title + '» доступна офлайн');
@@ -729,7 +1328,7 @@
             var b = queue.shift();
             fetchBuiltinHtml(b).then(function (html) {
                 var rec = makeBuiltinRecord(b, html);
-                return dbSet(rec.k, rec).then(function () { state.offline[rec.k] = rec; ok++; });
+                return dbSet(rec.k, rec).then(function () { state.offline[rec.k] = rec; ok++; statsRecordDownload(); });
             }).catch(function () { fail++; }).then(function () {
                 state.downloadingAll.done++;
                 renderAll();
@@ -743,6 +1342,7 @@
         return dbDel(key).then(function () {
             delete state.offline[key];
             renderAll();
+            if (state.accountOpen) renderAccount();
             toast('Удалено из скачанных');
         }).catch(function () { toast('Не удалось удалить игру'); });
     }
@@ -764,6 +1364,7 @@
             };
             return dbSet(rec.k, rec).then(function () {
                 state.offline[rec.k] = rec;
+                statsRecordDownload();
                 haptic();
                 renderAll();
                 toast('«' + rec.name + '» сохранена офлайн');
@@ -888,6 +1489,8 @@
         if (toastEl) toastEl.classList.add('top');
         var pl = $('player');
         if (pl) { pl.classList.add('open'); pl.setAttribute('aria-hidden', 'false'); }
+        if (window.MGPacmanBg) window.MGPacmanBg.setPaused(true);
+        if (state.accountOpen) closeAccount();
         showPlayerLoading(opts.subtitle === 'Загрузка с сайта…' ? 'Загружаю игру с сайта…' : 'Загрузка игры…');
     }
 
@@ -926,6 +1529,7 @@
         var pl = $('player'), toastEl = $('toast');
         if (pl) { pl.classList.remove('open'); pl.setAttribute('aria-hidden', 'true'); }
         if (toastEl) toastEl.classList.remove('top');
+        if (window.MGPacmanBg) window.MGPacmanBg.setPaused(false);
         setTimeout(function () {
             if (state.player) return;
             var f = $('gameFrame');
@@ -943,6 +1547,7 @@
         haptic();
         var rec = state.offline[bKey(key)];
         if (rec && rec.html) {
+            statsRecordLaunch('builtin:' + b.key, b.title);
             openPlayer({ title: b.title, subtitle: 'Офлайн-копия', shareUrl: SITE + b.path });
             setFrameHtml(prepareBuiltinHtml(rec.html, b));
             return;
@@ -951,6 +1556,7 @@
             toast('Нет интернета. Скачайте игру заранее — кнопка ↓ на карточке.');
             return;
         }
+        statsRecordLaunch('builtin:' + b.key, b.title);
         openPlayer({ title: b.title, subtitle: 'Загрузка с сайта…', shareUrl: SITE + b.path });
         fetchBuiltinHtml(b).then(function (html) {
             if (!state.player) return;
@@ -972,6 +1578,7 @@
             if (!state.online) { toast('Godot-игра запускается только онлайн'); return; }
             var url = g.godot_url ? (SITE + (String(g.godot_url).charAt(0) === '/' ? g.godot_url : '/' + g.godot_url)) : '';
             if (!url) { toast('У игры не указан адрес Godot-экспорта'); return; }
+            statsRecordLaunch(gKey(g.id), g.name || 'Godot-игра');
             openPlayer({ title: g.name || 'Godot-игра', subtitle: 'Godot Web · онлайн', shareUrl: shareUrl });
             setFrameUrl(url);
             return;
@@ -979,6 +1586,7 @@
         var code = g.code || '';
         if (!code) { toast('У игры нет кода для запуска'); return; }
         var offline = !!(opts && opts.offline);
+        statsRecordLaunch(gKey(g.id), g.name || 'Игра');
         openPlayer({ title: g.name || 'Игра', subtitle: offline ? 'Офлайн-копия' : 'Онлайн', shareUrl: shareUrl });
         setFrameHtml(createGameFrame(code));
     }
@@ -1059,11 +1667,22 @@
         for (var j = 0; j < tabs.length; j++) tabs[j].classList.toggle('on', tabs[j].getAttribute('data-tab') === name);
         window.scrollTo(0, 0);
         haptic();
-        if (name === 'catalog' && state.online && (!state.catalog.length || Date.now() - state.catalogAt > 5 * 60 * 1000)) loadCatalog(false);
+        if (tabBar) tabBar.move();
+        if (name === 'catalog' && state.online && (!state.catalog.length || Date.now() - state.catalogAt >= catalogTtl())) loadCatalog(false, true);
+    }
+
+    /* Возврат в приложение: тихо обновляем устаревший каталог и статистику аккаунта */
+    function onAppResume() {
+        if (document.hidden) return;
+        if (state.online) {
+            if (!state.catalog.length || Date.now() - state.catalogAt >= catalogTtl()) loadCatalog(false, true);
+            if (getSession() && Date.now() - state.account.at >= ACCOUNT_TTL) loadAccount(false);
+        }
     }
 
     function onBackButton() {
         if (state.player) { closePlayer(); return; }
+        if (state.accountOpen) { closeAccount(); return; }
         if (state.detailId) { closeSheet(); return; }
         if (state.view !== 'home') { switchView('home'); return; }
         var now = Date.now();
@@ -1119,7 +1738,7 @@
             try {
                 P.App.addListener('backButton', onBackButton);
                 P.App.addListener('appStateChange', function (st) {
-                    if (st && st.isActive && state.online && Date.now() - state.catalogAt > 15 * 60 * 1000) loadCatalog(false);
+                    if (st && st.isActive) onAppResume();
                 });
             } catch (e) {}
         }
@@ -1158,6 +1777,10 @@
             }
             if (act === 'dl-all-builtin') { downloadAllBuiltin(); return; }
             if (act === 'refresh-catalog') { loadCatalog(true); return; }
+            if (act === 'open-account') { openAccount(); return; }
+            if (act === 'close-account') { closeAccount(); return; }
+            if (act === 'account-refresh') { loadAccount(true); return; }
+            if (act === 'account-logout') { accountLogout(); return; }
             if (act === 'open-site') { openSite(t.getAttribute('data-url')); return; }
             if (act === 'clear-cache') {
                 if (!window.confirm('Очистить сохранённый каталог? Скачанные игры останутся.')) return;
@@ -1188,8 +1811,22 @@
             }
             if (e.key === 'Escape') {
                 if (state.player) closePlayer();
+                else if (state.accountOpen) closeAccount();
                 else if (state.detailId) closeSheet();
             }
+        });
+
+        /* Вход в аккаунт из шторки (форма перерисовывается, поэтому слушаем submit на документе) */
+        document.addEventListener('submit', function (e) {
+            var f = e.target;
+            if (!f || f.id !== 'accLoginForm') return;
+            e.preventDefault();
+            var u = $('accLoginUser'), pw = $('accLoginPass');
+            accountLogin(u ? u.value : '', pw ? pw.value : '');
+        });
+
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) onAppResume();
         });
 
         /* Поиск и фильтры каталога */
@@ -1270,11 +1907,24 @@
         }
     }
 
+    function primeAccount() {
+        var s = getSession();
+        if (!s) return;
+        var snap = readAccountSnap(s.username);
+        if (snap) state.account = { status: 'in', loading: false, error: '', data: snap.data, cached: true, at: snap.at || 0 };
+        renderAccount();
+    }
+
     function init() {
         try { state.haptics = localStorage.getItem('mg_haptics') !== '0'; } catch (e) { state.haptics = true; }
+        statsMarkOpen();
         bindEvents();
+        bindAccountSwipe();
+        initGlassBar();
+        startAutoRefresh();
         initNetwork();
         initNative();
+        primeAccount();
         renderAll();
 
         /* Сначала показываем то, что уже сохранено на устройстве, потом — сеть. */
@@ -1292,10 +1942,13 @@
             }
             renderAll();
             hideBoot();
-            if (state.online && (!state.catalog.length || Date.now() - state.catalogAt > 5 * 60 * 1000)) loadCatalog(false);
+            if (state.online) {
+                if (!state.catalog.length || Date.now() - state.catalogAt >= catalogTtl()) loadCatalog(false, true);
+                if (getSession() && Date.now() - state.account.at >= ACCOUNT_TTL) loadAccount(false);
+            }
         }).catch(function () {
             hideBoot();
-            if (state.online) loadCatalog(false);
+            if (state.online) loadCatalog(false, true);
         });
     }
 
