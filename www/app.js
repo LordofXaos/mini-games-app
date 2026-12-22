@@ -104,6 +104,8 @@
     function pad2(n) { return (n < 10 ? '0' : '') + n; }
     function fmtTime(ts) { var d = new Date(ts); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
     function fmtDateTime(ts) { var d = new Date(ts); return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + ' ' + fmtTime(ts); }
+    function cap(t) { t = String(t || ''); return t.charAt(0).toUpperCase() + t.slice(1); }
+    function authorOf(g) { var a = String((g && g.author) || '').trim(); return (!a || /^(anonymous|аноним)$/i.test(a)) ? 'Автор не указан' : a; }
     function letterOf(g) { return (String((g && g.name) || '?').trim().charAt(0) || '?').toUpperCase(); }
     function safeUrl(u) {
         u = String(u || '').trim();
@@ -417,27 +419,47 @@
         var rating = rCount
             ? '<span class="g-star">★</span> ' + rAvg.toFixed(1) + ' <i>(' + rCount + ')</i>'
             : '<span class="g-star muted">★</span> <i>нет оценок</i>';
-        return '<article class="g-card" style="--acc:' + acc + ';--n:' + (idx || 0) + '" data-action="open-detail" data-id="' + Number(g.id) + '" role="button" tabindex="0">'
-            + '<div class="g-cover">'
+        return '<article class="g-card' + (g.is_multi_file ? ' is-multi' : '') + '" style="--acc:' + acc + ';--n:' + (idx || 0) + '" data-action="open-detail" data-id="' + Number(g.id) + '" role="button" tabindex="0">'
+            + '<div class="g-label"><div class="g-cover">'
             + '<span class="g-letter">' + esc(letterOf(g)) + '</span>'
             + (cover ? '<img src="' + esc(cover) + '" alt="" loading="lazy" onerror="this.remove()">' : '')
             + '<div class="g-badges">' + badges + '</div>'
             + '</div>'
-            + '<div class="g-name">' + esc(g.name || 'Без названия') + '</div>'
-            + '<div class="g-author">' + esc(g.author || 'Аноним') + '</div>'
+            + '<div class="g-name">' + esc(cap(g.name || 'Без названия')) + '</div>'
+            + '<div class="g-author">' + esc(authorOf(g)) + '</div>'
             + '<div class="g-meta"><span class="g-rating">' + rating + '</span><span class="g-cat">' + esc(CATEGORIES[g.category] || 'Игра') + '</span></div>'
-            + '<div class="g-foot"><span class="g-views">' + (Number(g.views) || 0) + ' просм.</span><span class="g-play">Играть</span></div>'
+            + '</div><div class="g-foot"><span class="g-views">' + (Number(g.views) || 0) + ' просм.</span><span class="g-play">Играть</span></div>'
             + '</article>';
     }
 
     function builtinCardHtml(b) {
         var off = !!state.offline[bKey(b.key)];
-        return '<div class="b-card" role="button" tabindex="0" style="--acc:' + b.accent + '" data-action="play-builtin" data-key="' + b.key + '">'
-            + '<div class="b-glow"></div>'
-            + '<div class="b-top"><div class="b-mark">' + esc(b.mark) + '</div>'
-            + '<button type="button" class="b-dl' + (off ? ' on' : '') + '" data-action="dl-builtin" data-key="' + b.key + '" aria-label="' + (off ? 'Убрать из скачанных' : 'Скачать для игры без интернета') + '" title="' + (off ? 'Убрать из скачанных' : 'Скачать для офлайна') + '">' + (off ? ICON.check : ICON.dl) + '</button></div>'
-            + '<div class="b-text"><div class="b-title">' + esc(b.title) + '</div><div class="b-sub' + (off ? ' off' : '') + '">' + (off ? 'Доступна офлайн' : esc(b.sub)) + '</div></div>'
+        var label = off ? 'Убрать из скачанных' : 'Скачать для игры без интернета';
+        return '<div class="g-card" role="button" tabindex="0" style="--acc:' + b.accent + '" data-action="play-builtin" data-key="' + b.key + '">'
+            + '<div class="g-label"><div class="g-cover"><span class="g-letter">' + esc(b.mark) + '</span>'
+            + '<button type="button" class="b-dl' + (off ? ' on' : '') + '" data-action="dl-builtin" data-key="' + b.key + '" aria-label="' + label + '" title="' + label + '">' + (off ? ICON.check : ICON.dl) + '</button></div>'
+            + '<div class="g-name">' + esc(b.title) + '</div>'
+            + '<div class="g-author">' + (off ? 'Доступна офлайн' : esc(b.sub)) + '</div>'
+            + '</div><div class="g-foot"><span class="g-views">Встроенная</span><span class="g-play">Играть</span></div>'
             + '</div>';
+    }
+
+    function onlineCardHtml(title, sub, mark, accent) {
+        return '<div class="g-card" role="button" tabindex="0" style="--acc:' + accent + '" data-action="mg-screen" data-screen="rooms">'
+            + '<div class="g-label"><div class="g-cover"><span class="g-letter">' + mark + '</span><div class="g-badges"><span class="badge mp">Онлайн</span></div></div>'
+            + '<div class="g-name">' + title + '</div>'
+            + '<div class="g-author">' + sub + '</div>'
+            + '</div><div class="g-foot"><span class="g-views">2 игрока</span><span class="g-play">Играть</span></div>'
+            + '</div>';
+    }
+
+    function renderOnline() {
+        var el = $('homeOnline');
+        if (!el) return;
+        var list = state.catalog.filter(function (g) { return g.multiplayer_enabled; }).slice(0, 4);
+        el.innerHTML = onlineCardHtml('Крестики-нолики', 'По коду комнаты', 'XO', 'var(--mint)')
+            + onlineCardHtml('Четыре в ряд', 'По коду комнаты', '4', 'var(--sun)')
+            + list.map(function (g, i) { return communityCard(g, i); }).join('');
     }
 
     function dailyHtml() {
@@ -446,11 +468,11 @@
         if (g) {
             var acc = accentFor(g), img = safeUrl(g.cover_image);
             var rCount = Number(g.ratings_count) || 0, rAvg = Number(g.rating_avg) || 0;
-            var meta = esc(g.author || 'Аноним') + ' · ' + esc(CATEGORIES[g.category] || 'Игра') + (rCount ? ' · ★ ' + rAvg.toFixed(1) : '');
+            var meta = esc(authorOf(g)) + ' · ' + esc(CATEGORIES[g.category] || 'Игра') + (rCount ? ' · ★ ' + rAvg.toFixed(1) : '');
             return '<article class="daily" style="--acc:' + acc + '">'
                 + '<div class="daily-main">'
                 + '<div class="daily-kicker">Игра дня</div>'
-                + '<div class="daily-title">' + esc(g.name || 'Игра') + '</div>'
+                + '<div class="daily-title">' + esc(cap(g.name || 'Игра')) + '</div>'
                 + '<div class="daily-meta">' + meta + '</div>'
                 + '<div class="daily-actions">'
                 + '<button type="button" class="btn primary" data-action="play-community" data-id="' + Number(g.id) + '">' + ICON.play + ' Играть</button>'
@@ -476,6 +498,7 @@
         if (F && F.renderHomeNews) F.renderHomeNews();
         var bg = $('builtinGrid');
         if (bg) bg.innerHTML = BUILTIN.map(builtinCardHtml).join('');
+        renderOnline();
         var hc = $('homeCommunity');
         if (!hc) return;
         if (state.catalog.length) {
@@ -501,7 +524,7 @@
         }
         var s = 'Игр: ' + state.catalog.length;
         if (state.catalogSource === 'cache') s += ' · сохранённая копия';
-        if (state.catalogAt) s += ' · ' + fmtDateTime(state.catalogAt) + ' · авто раз в мин.';
+        if (state.catalogAt) s += ' · обновлён ' + fmtDateTime(state.catalogAt);
         el.textContent = s;
     }
 
@@ -560,13 +583,13 @@
             acc = rec.accent || (b && b.accent) || 'var(--lime)';
             mark = esc((b && b.mark) || String(rec.key || '?').charAt(0).toUpperCase());
             title = rec.title || (b && b.title) || 'Игра';
-            sub = '<span class="ok">Встроенная</span> · работает офлайн';
+            sub = '<span class="ok">Встроенная</span> · офлайн';
         } else {
             acc = rec.accent || accentFor(rec);
             title = rec.name || 'Игра';
             var img = safeUrl(rec.cover || '');
             mark = (img ? '<img src="' + esc(img) + '" alt="" onerror="this.remove()">' : '') + esc(letterOf(rec));
-            sub = esc(rec.author || 'Аноним') + ' · ' + esc(CATEGORIES[rec.category] || 'Игра');
+            sub = esc(authorOf(rec)) + ' · ' + esc(CATEGORIES[rec.category] || 'Игра');
         }
         return '<div class="o-card" style="--acc:' + acc + ';--n:' + (idx || 0) + '">'
             + '<div class="o-mark">' + mark + '</div>'
@@ -1049,7 +1072,7 @@
     }
     function accSiteLink(url, title, sub) {
         return '<button type="button" class="acc-link" data-action="open-site" data-url="' + esc(url) + '">'
-            + '<span class="acc-link-ico">🌐</span>'
+            + '<span class="acc-link-ico">' + window.MGI.globe + '</span>'
             + '<span class="acc-link-text"><span class="acc-link-title">' + esc(title) + '</span>'
             + '<span class="acc-link-sub">' + esc(sub) + '</span></span>'
             + '<span class="acc-arrow">↗</span></button>';
@@ -1090,12 +1113,12 @@
             + '</div>'
             + localStatsHtml()
             + '<div class="acc-links">'
-            + accLink('profile', emoIcon('🪪'), 'Профиль и вход', 'Регистрация, смена пароля, безопасность')
-            + accLink('my-games', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('profile', window.MGI.id, 'Профиль и вход', 'Регистрация, смена пароля, безопасность')
+            + accLink('my-games', window.MGI.pad, 'Мои игры', 'Черновики, модерация, правка')
             + accLink('add-game', emoIcon('＋'), 'Добавить игру', 'HTML, Python, ZIP или Godot Web')
-            + accLink('rooms', emoIcon('⚡'), 'Онлайн-комнаты', 'Крестики-нолики, 4 в ряд, игры на двоих')
-            + accLink('lan', emoIcon('📶'), 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
-            + accLink('news', emoIcon('📰'), 'Новости проекта', 'Что нового на сайте и в приложении')
+            + accLink('rooms', window.MGI.bolt, 'Онлайн-комнаты', 'Крестики-нолики, 4 в ряд, игры на двоих')
+            + accLink('lan', window.MGI.lan, 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
+            + accLink('news', window.MGI.news, 'Новости проекта', 'Что нового на сайте и в приложении')
             + accSiteLink('/two/', 'Открыть сайт', 'iamxaos.pythonanywhere.com')
             + '</div>'
             + '<div class="acc-swipe-hint">Свайп вправо по шторке или тап по фону — закрыть</div>';
@@ -1185,7 +1208,7 @@
                 + '<span class="acc-rec-score">' + (Number(r.score) || 0) + '</span></div>';
         });
         cs.forEach(function (r) {
-            html += '<div class="acc-rec"><span class="acc-rec-rank">' + emoIcon('🎮') + '</span>'
+            html += '<div class="acc-rec"><span class="acc-rec-rank">' + window.MGI.pad + '</span>'
                 + '<span class="acc-rec-name">' + esc(r.name || 'Игра сообщества') + '</span>'
                 + '<span class="acc-rec-score">' + (Number(r.score) || 0) + '</span></div>';
         });
@@ -1212,13 +1235,13 @@
         var isMod = (u.role === 'Модератор' || u.role === 'Владелец сайта');
         var isOwner = (u.role === 'Владелец сайта');
         html += '<div class="acc-links">'
-            + accLink('profile', emoIcon('🪪'), 'Профиль и безопасность', 'Данные аккаунта, пароль, удаление')
-            + accLink('my-games', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('profile', window.MGI.id, 'Профиль и безопасность', 'Данные аккаунта, пароль, удаление')
+            + accLink('my-games', window.MGI.pad, 'Мои игры', 'Черновики, модерация, правка')
             + accLink('add-game', emoIcon('＋'), 'Добавить игру', 'HTML, Python, ZIP или Godot Web')
-            + accLink('rooms', emoIcon('⚡'), 'Онлайн-комнаты', 'Игры на двоих по коду комнаты')
-            + accLink('lan', emoIcon('📶'), 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
-            + accLink('news', emoIcon('📰'), 'Новости проекта', isOwner ? 'Чтение и публикация новостей' : 'Что нового на сайте')
-            + (isMod ? accLink('moderation', emoIcon('🛡️'), 'Модерация', isOwner ? 'Проверка игр, жалобы, модераторы' : 'Проверка игр и жалоб') : '')
+            + accLink('rooms', window.MGI.bolt, 'Онлайн-комнаты', 'Игры на двоих по коду комнаты')
+            + accLink('lan', window.MGI.lan, 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
+            + accLink('news', window.MGI.news, 'Новости проекта', isOwner ? 'Чтение и публикация новостей' : 'Что нового на сайте')
+            + (isMod ? accLink('moderation', window.MGI.shield, 'Модерация', isOwner ? 'Проверка игр, жалобы, модераторы' : 'Проверка игр и жалоб') : '')
             + accSiteLink('/two/', 'Открыть сайт', 'iamxaos.pythonanywhere.com')
             + '</div>'
             + '<button type="button" class="btn ghost block acc-logout" data-action="account-logout">Выйти из аккаунта</button>'
@@ -1410,8 +1433,8 @@
         var desc = String(g.description || '').trim();
         return '<div class="det-head">'
             + '<div class="det-cover" style="--acc:' + acc + '">' + esc(letterOf(g)) + (img ? '<img src="' + esc(img) + '" alt="" onerror="this.remove()">' : '') + '</div>'
-            + '<div class="det-info"><div class="det-title">' + esc(g.name || 'Без названия') + '</div>'
-            + '<div class="det-author">' + esc(g.author || 'Аноним') + '</div>'
+            + '<div class="det-info"><div class="det-title">' + esc(cap(g.name || 'Без названия')) + '</div>'
+            + '<div class="det-author">' + esc(authorOf(g)) + '</div>'
             + '<div class="det-badges">' + badges + '</div></div>'
             + '</div>'
             + '<p class="det-desc' + (desc ? '' : ' empty-desc') + '">' + (desc ? esc(desc) : 'Автор не добавил описание.') + '</p>'
@@ -1425,7 +1448,7 @@
             + dlBtn
             + '</div>'
             + (g.multiplayer_enabled && !g.is_godot
-                ? '<button type="button" class="btn ghost block det-lan" data-action="mg-open-lan" data-id="' + Number(g.id) + '">📶 Игра по локальной сети (LAN)</button>'
+                ? '<button type="button" class="btn ghost block det-lan" data-action="mg-open-lan" data-id="' + Number(g.id) + '">Игра по локальной сети (LAN)</button>'
                 : '')
             + note
             + '<div class="det-extra" id="detExtra"></div>'

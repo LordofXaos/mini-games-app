@@ -206,7 +206,7 @@
     /* ---------- экраны ---------- */
     function renderNoPlugin() {
         host.body.classList.remove('mgs-stage-mode');
-        host.body.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">📶</div><b>LAN-игра доступна в приложении для Android</b>'
+        host.body.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.lan + '</div><b>LAN-игра доступна в приложении для Android</b>'
             + '<span>В браузере нет доступа к локальной сети (TCP/UDP), поэтому игра по Wi-Fi работает только в APK: там встроен нативный плагин LanGame. Скачайте игру заранее и откройте LAN на телефоне.</span></div>';
     }
 
@@ -230,7 +230,7 @@
         html += '<div class="mgs-card"><h3>Выберите скачанную игру на двоих</h3>'
             + '<p class="mgs-hint">' + api.esc(DISCOVERY_HINT) + '</p>';
         if (!list.length) {
-            html += '<div class="mgs-empty"><div class="mgs-empty-ico">📥</div><b>Пока нет скачанных игр с режимом «на двоих»</b>'
+            html += '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.inbox + '</div><b>Пока нет скачанных игр с режимом «на двоих»</b>'
                 + '<span>Откройте каталог, найдите игру с меткой «2 игрока» и скачайте её (кнопка ↓ в подробностях игры), пока есть интернет. После этого она появится здесь и запустится без сети.</span>'
                 + '<button type="button" class="btn primary" data-lan="gocatalog">Перейти в каталог</button></div>';
         } else {

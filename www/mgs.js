@@ -180,14 +180,14 @@
 
         function openModule(mod, opts) {
             if (!mod || !mod.show) {
-                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚠️</div><b>Модуль недоступен</b><span>Не удалось загрузить этот раздел приложения.</span></div>';
+                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.warn + '</div><b>Модуль недоступен</b><span>Не удалось загрузить этот раздел приложения.</span></div>';
                 return;
             }
             active.mod = mod;
             try { mod.show(hostObj, opts || {}); }
             catch (e) {
                 active.mod = null;
-                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚠️</div><b>Ошибка раздела</b><span>' + esc(netErr(e)) + '</span></div>';
+                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.warn + '</div><b>Ошибка раздела</b><span>' + esc(netErr(e)) + '</span></div>';
             }
         }
 
@@ -210,12 +210,12 @@
 
         /* ---------- общие экраны-заглушки ---------- */
         function renderNeedLogin(title) {
-            bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">🔐</div><b>Нужно войти в аккаунт</b>'
+            bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.lock + '</div><b>Нужно войти в аккаунт</b>'
                 + '<span>Раздел «' + esc(title) + '» привязан к аккаунту сайта: войдите или зарегистрируйтесь прямо в приложении.</span>'
                 + '<button type="button" class="btn primary" data-mgs-open="profile">Войти или зарегистрироваться</button></div>';
         }
         function renderScreenErr(title, msg, retryAct) {
-            bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚠️</div><b>' + esc(title) + '</b>'
+            bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.warn + '</div><b>' + esc(title) + '</b>'
                 + '<span>' + esc(msg || 'Ошибка') + '</span>'
                 + (retryAct ? '<button type="button" class="btn primary" data-mg-act="' + esc(retryAct) + '">Повторить</button>' : '')
                 + '</div>';
@@ -558,13 +558,13 @@
                     paintMyGames();
                     return;
                 }
-                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚠️</div><b>Не удалось загрузить ваши игры</b>'
+                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.warn + '</div><b>Не удалось загрузить ваши игры</b>'
                     + '<span>Проверьте интернет или войдите в аккаунт заново — возможно, сессия истекла.</span>'
                     + '<button type="button" class="btn primary" data-mg-act="mygames-retry">Повторить</button>'
                     + '<button type="button" class="btn ghost" data-mgs-open="profile">Профиль и вход</button></div>';
             }).catch(function (e) {
                 if (token !== active.token || active.screen !== 'my-games') return;
-                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚠️</div><b>Не удалось загрузить ваши игры</b>'
+                bodyEl.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.warn + '</div><b>Не удалось загрузить ваши игры</b>'
                     + '<span>' + esc(netErr(e)) + '</span>'
                     + '<button type="button" class="btn primary" data-mg-act="mygames-retry">Повторить</button></div>';
             });
@@ -607,7 +607,7 @@
                 + '<div class="mgs-rowhead"><span class="mgs-hint">' + (list.length ? ('Ваших игр: ' + list.length + '. Новые и изменённые игры сохраняются черновиком и отправляются на модерацию вручную.') : 'Здесь появятся ваши игры.') + '</span>'
                 + '<button type="button" class="btn primary small" data-mgs-open="add-game">＋ Добавить игру</button></div>';
             if (!list.length) {
-                h += '<div class="mgs-empty"><div class="mgs-empty-ico">🎮</div><b>У вас пока нет игр</b>'
+                h += '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.pad + '</div><b>У вас пока нет игр</b>'
                     + '<span>Добавьте HTML-код, Python-игру, ZIP-проект или Godot Web-экспорт. После проверки игра появится в общем каталоге.</span>'
                     + '<button type="button" class="btn primary" data-mgs-open="add-game">Добавить первую игру</button></div>';
             } else {
@@ -1348,7 +1348,7 @@
                     + '<button type="button" class="btn ghost" data-mg-act="news-cancel">Отмена</button></div></form>';
             }
             if (!list.length) {
-                h += '<div class="mgs-empty"><div class="mgs-empty-ico">📰</div><b>Новостей пока нет</b><span>Как только на сайте появятся новости, они отобразятся здесь и на главной странице приложения.</span></div>';
+                h += '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.news + '</div><b>Новостей пока нет</b><span>Как только на сайте появятся новости, они отобразятся здесь и на главной странице приложения.</span></div>';
             } else {
                 h += list.map(function (n) {
                     return '<article class="mgs-card mgs-news">'
@@ -1551,7 +1551,7 @@
             h += '</div></div>';
 
             if (rv.leader) {
-                h += '<div class="rv-lb"><div class="rv-lb-head"><h3>🏆 Таблица лидеров</h3></div>';
+                h += '<div class="rv-lb"><div class="rv-lb-head"><h3>Таблица лидеров</h3></div>';
                 if (rv.lbLoading && rv.lb === null) h += '<div class="rv-hint">Загружаю рекорды…</div>';
                 else if (rv.lb && rv.lb.enabled === false) h += '<div class="rv-hint">Автор отключил таблицу рекордов.</div>';
                 else if (rv.lb && rv.lb.err) h += '<div class="rv-err">' + esc(rv.lb.err) + '</div>';

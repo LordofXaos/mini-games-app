@@ -90,7 +90,7 @@
     function renderLogin() {
         host.setTitle('Онлайн-комнаты');
         host.body.classList.remove('mgs-stage-mode');
-        host.body.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">⚡</div><b>Нужно войти в аккаунт</b>'
+        host.body.innerHTML = '<div class="mgs-empty"><div class="mgs-empty-ico">' + window.MGI.bolt + '</div><b>Нужно войти в аккаунт</b>'
             + '<span>Онлайн-комнаты привязаны к аккаунту: соперник входит по коду комнаты, а сервер проверяет каждый ход.</span>'
             + '<button type="button" class="btn primary" data-mgs-open="profile">Войти или зарегистрироваться</button></div>';
     }
@@ -128,8 +128,8 @@
             + '<h3>Создать комнату</h3>'
             + '<p class="mgs-hint">Вы создаёте комнату и получаете код — второй игрок вводит его в разделе «Войти по коду».</p>'
             + '<div class="rm-make">'
-            + '<button type="button" class="btn primary" data-rm-make="ttt">✕ Крестики-нолики</button>'
-            + '<button type="button" class="btn primary" data-rm-make="c4">🔴 Четыре в ряд</button>'
+            + '<button type="button" class="btn primary" data-rm-make="ttt">Крестики-нолики</button>'
+            + '<button type="button" class="btn primary" data-rm-make="c4">Четыре в ряд</button>'
             + '</div>'
             + '<div class="rm-custom">'
             + '<select id="rmCustomGame" aria-label="Своя игра на двоих"><option value="">Загружаю игры…</option></select>'
@@ -687,7 +687,7 @@
         } else if (d.type === 'achievement' && st.customId) {
             api.apiCall('/api/achievements/u-' + st.customId + '/unlock/', { method: 'POST', body: { id: d.id } }).then(function (r) {
                 var res = r.data || {};
-                if (res && res.new) host.toast('🏆 Достижение: ' + (res.title || 'получено'));
+                if (res && res.new) host.toast('Достижение: ' + (res.title || 'получено'));
             }).catch(function () {});
         } else if (d.type === 'achievements_define' && st.customId) {
             api.apiCall('/api/achievements/u-' + st.customId + '/define/', { method: 'POST', body: { list: d.list } }).catch(function () {});
