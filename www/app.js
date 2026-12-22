@@ -5,7 +5,7 @@
     'use strict';
 
     var SITE = 'https://iamxaos.pythonanywhere.com';
-    var APP_VERSION = '2.1.0';
+    var APP_VERSION = '2.2.0';
     var DB_NAME = 'mg_local_v2';
     var LS_PREFIX = 'mgidb:';
     var CATALOG_TTL = 60 * 1000; /* автообновление каталога раз в минуту */
@@ -148,6 +148,7 @@
     var tabBar = null;
     var autoTimer = null;
     var glassBuilt = false;
+    var F = null; /* встроенные экраны (screens.js): профиль, мои игры, загрузка, комнаты, LAN */
 
     /* ---------- Нативные возможности Capacitor (в браузере почти всё выключено) ---------- */
     var Cap = window.Capacitor || null;
@@ -156,7 +157,8 @@
     function plug(name) { try { return (NATIVE && Cap.Plugins && Cap.Plugins[name]) || null; } catch (e) { return null; } }
     var P = {
         App: plug('App'), Haptics: plug('Haptics'), Network: plug('Network'), Share: plug('Share'),
-        Browser: plug('Browser'), StatusBar: plug('StatusBar'), SplashScreen: plug('SplashScreen')
+        Browser: plug('Browser'), StatusBar: plug('StatusBar'), SplashScreen: plug('SplashScreen'),
+        LanGame: plug('LanGame')
     };
     function ncall(fn) { try { return Promise.resolve(fn()); } catch (e) { return Promise.reject(e); } }
 
@@ -471,6 +473,7 @@
     function renderHome() {
         var daily = $('dailySlot');
         if (daily) daily.innerHTML = dailyHtml();
+        if (F && F.renderHomeNews) F.renderHomeNews();
         var bg = $('builtinGrid');
         if (bg) bg.innerHTML = BUILTIN.map(builtinCardHtml).join('');
         var hc = $('homeCommunity');
@@ -619,6 +622,7 @@
         if (tog) tog.checked = !!state.haptics;
         var ci = $('cacheInfo');
         if (ci) ci.textContent = state.catalogAt ? ('Обновлён ' + fmtDateTime(state.catalogAt) + ' · авто раз в 1 мин') : 'Ещё не загружался';
+        if (F && F.refreshProfileLinks) F.refreshProfileLinks();
     }
 
     function renderSheet() {
@@ -626,7 +630,10 @@
         var g = findGame(state.detailId);
         if (!g) return;
         var body = $('sheetBody');
-        if (body) body.innerHTML = detailHtml(g);
+        if (body) {
+            body.innerHTML = detailHtml(g);
+            if (F && F.afterDetailRender) F.afterDetailRender(g);
+        }
     }
 
     function renderAll() {
@@ -732,36 +739,142 @@
     }
 
     /* Запрос к API сайта. В APK идёт через нативный CapacitorHttp: только он умеет
-       вручную отправлять заголовок Cookie (WebView его вырезает у fetch). */
+       вручную отправлять заголовок Cookie (WebView его вырезает у fetch).
+       Сессия приложения — localStorage['mg_session'] = {key, username, csrf}:
+       Cookie: sessionid=<key>; csrftoken=<csrf> и X-CSRFToken: <csrf>.
+       opts.auth === false — запрос без сессии (вход, регистрация, публичные GET). */
+    function parseApiRes(res) {
+        var data = res && res.data;
+        if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) {} }
+        return { status: Number(res && res.status) || 0, data: data };
+    }
+    function sessionCookie(s) {
+        return 'sessionid=' + s.key + (s.csrf ? '; csrftoken=' + s.csrf : '');
+    }
     function apiCall(path, opts) {
         opts = opts || {};
         var url = SITE + path;
         var method = String(opts.method || 'GET').toUpperCase();
-        var headers = opts.headers || {};
+        var headers = {};
+        var k;
+        for (k in (opts.headers || {})) if (Object.prototype.hasOwnProperty.call(opts.headers, k)) headers[k] = opts.headers[k];
+        var s = getSession();
+        var withAuth = opts.auth !== false && !!s;
         var plugin = (NATIVE && Cap.Plugins && Cap.Plugins.CapacitorHttp) ? Cap.Plugins.CapacitorHttp : null;
+        if (withAuth) {
+            if (opts.csrf !== false && s.csrf && !headers['X-CSRFToken']) headers['X-CSRFToken'] = s.csrf;
+            if (!headers['Cookie'] && !headers['cookie']) {
+                if (plugin) headers['Cookie'] = sessionCookie(s);
+                else if (s.csrf) headers['X-CSRFToken'] = s.csrf;
+            }
+            if (!headers['Accept']) headers['Accept'] = 'application/json';
+        }
+        var body = opts.body;
+        if (body != null && typeof body !== 'string' && !(body instanceof FormData)) {
+            if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+            body = JSON.stringify(body);
+        }
         if (plugin && plugin.request) {
             return ncall(function () {
                 return plugin.request({
                     url: url, method: method, headers: headers,
-                    data: (method === 'GET' || method === 'HEAD') ? undefined : opts.body,
-                    connectTimeout: 15000, readTimeout: 20000, responseType: 'json'
+                    data: (method === 'GET' || method === 'HEAD') ? undefined : body,
+                    connectTimeout: 15000, readTimeout: opts.readTimeout || 25000, responseType: 'json'
                 });
-            }).then(function (res) {
-                var data = res && res.data;
-                if (typeof data === 'string') { try { data = JSON.parse(data); } catch (e) {} }
-                return { status: Number(res && res.status) || 0, data: data };
-            });
+            }).then(parseApiRes);
         }
         /* Браузер (тест/отладка) */
         var init = { method: method, headers: headers, credentials: 'include', cache: 'no-store' };
-        if (method !== 'GET' && method !== 'HEAD' && opts.body != null) {
-            init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
-        }
-        return fetchWithTimeout(url, init, 20000).then(function (res) {
+        if (method !== 'GET' && method !== 'HEAD' && body != null) init.body = body;
+        return fetchWithTimeout(url, init, opts.readTimeout || 20000).then(function (res) {
             return res.text().then(function (text) {
                 var data = text;
                 try { data = JSON.parse(text); } catch (e) {}
                 return { status: res.status, data: data };
+            });
+        });
+    }
+
+    /* Загрузка файлов на сайт (multipart/form-data): ZIP-проекты, ZIP/файлы Godot.
+       CapacitorHttp в Android умеет multipart только через dataType:'formData' и
+       массив записей {type:'string'|'base64File', key, value, fileName, contentType}.
+       В браузере (тесты) собираем обычный FormData. */
+    function fileToBase64(file) {
+        return new Promise(function (resolve, reject) {
+            try {
+                var r = new FileReader();
+                r.onload = function () { var str = String(r.result || ''); var i = str.indexOf(','); resolve(i >= 0 ? str.slice(i + 1) : str); };
+                r.onerror = function () { reject(r.error || new Error('Не удалось прочитать файл')); };
+                r.readAsDataURL(file);
+            } catch (e) { reject(e); }
+        });
+    }
+    function apiUpload(path, entries, opts) {
+        opts = opts || {};
+        var s = getSession();
+        var plugin = (NATIVE && Cap.Plugins && Cap.Plugins.CapacitorHttp) ? Cap.Plugins.CapacitorHttp : null;
+        var prepared = [];
+        var chain = Promise.resolve();
+        (entries || []).forEach(function (it) {
+            if (it && it.file) {
+                chain = chain.then(function () {
+                    return fileToBase64(it.file).then(function (b64) {
+                        prepared.push({
+                            key: it.key, fileName: it.fileName || it.file.name || 'file',
+                            contentType: it.contentType || it.file.type || 'application/octet-stream', base64: b64
+                        });
+                    });
+                });
+            } else if (it) {
+                prepared.push(it);
+            }
+        });
+        var extra = opts.headers || {};
+        var makeHeaders = function (withType) {
+            var h = { 'Accept': 'application/json' };
+            var k;
+            for (k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) h[k] = extra[k];
+            if (s) {
+                if (s.csrf && !h['X-CSRFToken']) h['X-CSRFToken'] = s.csrf;
+                if (plugin) h['Cookie'] = sessionCookie(s);
+            }
+            if (withType) h['Content-Type'] = withType;
+            return h;
+        };
+        return chain.then(function () {
+            if (plugin && plugin.request) {
+                var boundary = '----MiniGamesBoundary' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+                var headers = makeHeaders('multipart/form-data; boundary=' + boundary);
+                var arr = prepared.map(function (it) {
+                    if (it.fileName) return { type: 'base64File', key: it.key, value: it.base64, fileName: it.fileName, contentType: it.contentType };
+                    return { type: 'string', key: it.key, value: String(it.value == null ? '' : it.value) };
+                });
+                return ncall(function () {
+                    return plugin.request({
+                        url: SITE + path, method: 'POST', headers: headers, dataType: 'formData', data: arr,
+                        connectTimeout: 20000, readTimeout: opts.readTimeout || 180000, responseType: 'json'
+                    });
+                }).then(parseApiRes);
+            }
+            var fd = new FormData();
+            prepared.forEach(function (it) {
+                if (it.fileName) {
+                    try {
+                        var bin = atob(it.base64 || ''); var bytes = new Uint8Array(bin.length);
+                        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        fd.append(it.key, new Blob([bytes], { type: it.contentType || 'application/octet-stream' }), it.fileName);
+                    } catch (e) {}
+                } else {
+                    fd.append(it.key, String(it.value == null ? '' : it.value));
+                }
+            });
+            var bheaders = makeHeaders('');
+            return fetchWithTimeout(SITE + path, { method: 'POST', credentials: 'include', headers: bheaders, body: fd, cache: 'no-store' }, opts.readTimeout || 180000).then(function (res) {
+                return res.text().then(function (text) {
+                    var data = text;
+                    try { data = JSON.parse(text); } catch (e) {}
+                    return { status: res.status, data: data };
+                });
             });
         });
     }
@@ -794,11 +907,14 @@
         }
 
         return apiCall('/api/app-account/', {
-            headers: { 'Cookie': 'sessionid=' + s.key, 'Accept': 'application/json' }
+            headers: { 'Cookie': 'sessionid=' + s.key, 'Accept': 'application/json' },
+            csrf: false
         }).then(function (r) {
             state.account.loading = false;
             if (r.status === 200 && r.data && r.data.status === 'success') {
+                if (r.data.csrf) { s.csrf = r.data.csrf; setSession(s); }
                 state.account = { status: 'in', loading: false, error: '', data: r.data, cached: false, at: Date.now() };
+                if (F && F.onAccountUpdated) F.onAccountUpdated(r.data);
                 writeAccountSnap(s.username, r.data);
                 renderAccount();
                 renderAll();
@@ -855,7 +971,7 @@
             body: { username: username, password: password }
         }).then(function (r) {
             if (r.status === 200 && r.data && r.data.status === 'success' && r.data.session) {
-                setSession({ key: r.data.session, username: (r.data.user && r.data.user.username) || username });
+                setSession({ key: r.data.session, username: (r.data.user && r.data.user.username) || username, csrf: r.data.csrf || '' });
                 state.account = { status: 'in', loading: false, error: '', data: null, cached: false, at: 0 };
                 haptic();
                 toast('Вход выполнен');
@@ -888,16 +1004,52 @@
         accountResetGuest('');
         haptic();
         renderAccount();
+        if (F && F.onLoggedOut) { try { F.onLoggedOut(); } catch (e) {} }
         toast('Вы вышли из аккаунта');
+    }
+
+    /* Выход после удаления аккаунта в экране «Профиль» */
+    function accountAfterDelete() {
+        var s = getSession();
+        var uname = (state.account.data && state.account.data.user && state.account.data.user.username) || (s && s.username);
+        if (uname) { try { localStorage.removeItem(accountSnapKey(uname)); } catch (e) {} }
+        setSession(null);
+        accountResetGuest('');
+        renderAccount();
+        renderAll();
+    }
+
+    /* Отметить уведомления аккаунта прочитанными (кнопка в шторке) */
+    function markNotesSeen() {
+        var s = getSession();
+        if (!s) return;
+        var d = state.account.data || {};
+        var ids = (Array.isArray(d.notifications) ? d.notifications : []).map(function (n) { return n.id; });
+        if (!ids.length) { toast('Новых уведомлений нет'); return; }
+        apiCall('/api/notifications/seen/', { method: 'POST', body: { ids: ids } }).then(function (r) {
+            if (r.status === 200 && r.data && r.data.status === 'success') {
+                toast('Уведомления прочитаны');
+                loadAccount(false);
+            } else {
+                toast('Не удалось отметить уведомления');
+            }
+        }).catch(function () { toast('Нет связи с сайтом'); });
     }
 
     /* ---------- Разметка шторки «Об аккаунте» ---------- */
     function accStat(val, label) {
         return '<div class="acc-stat"><b>' + esc(val) + '</b><span>' + esc(label) + '</span></div>';
     }
-    function accLink(url, icon, title, sub) {
-        return '<button type="button" class="acc-link" data-action="open-site" data-url="' + esc(url) + '">'
+    function accLink(screen, icon, title, sub) {
+        return '<button type="button" class="acc-link" data-action="mg-screen" data-screen="' + esc(screen) + '">'
             + '<span class="acc-link-ico">' + icon + '</span>'
+            + '<span class="acc-link-text"><span class="acc-link-title">' + esc(title) + '</span>'
+            + '<span class="acc-link-sub">' + esc(sub) + '</span></span>'
+            + '<span class="acc-arrow">→</span></button>';
+    }
+    function accSiteLink(url, title, sub) {
+        return '<button type="button" class="acc-link" data-action="open-site" data-url="' + esc(url) + '">'
+            + '<span class="acc-link-ico">🌐</span>'
             + '<span class="acc-link-text"><span class="acc-link-title">' + esc(title) + '</span>'
             + '<span class="acc-link-sub">' + esc(sub) + '</span></span>'
             + '<span class="acc-arrow">↗</span></button>';
@@ -938,9 +1090,13 @@
             + '</div>'
             + localStatsHtml()
             + '<div class="acc-links">'
-            + accLink('/account/', emoIcon('↗'), 'Профиль на сайте', 'Вход, смена пароля, безопасность')
-            + accLink('/my-games/', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
-            + accLink('/register/', emoIcon('＋'), 'Регистрация на сайте', 'Создать новый аккаунт')
+            + accLink('profile', emoIcon('🪪'), 'Профиль и вход', 'Регистрация, смена пароля, безопасность')
+            + accLink('my-games', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('add-game', emoIcon('＋'), 'Добавить игру', 'HTML, Python, ZIP или Godot Web')
+            + accLink('rooms', emoIcon('⚡'), 'Онлайн-комнаты', 'Крестики-нолики, 4 в ряд, игры на двоих')
+            + accLink('lan', emoIcon('📶'), 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
+            + accLink('news', emoIcon('📰'), 'Новости проекта', 'Что нового на сайте и в приложении')
+            + accSiteLink('/two/', 'Открыть сайт', 'iamxaos.pythonanywhere.com')
             + '</div>'
             + '<div class="acc-swipe-hint">Свайп вправо по шторке или тап по фону — закрыть</div>';
     }
@@ -1036,10 +1192,34 @@
         html += '</div>';
 
         html += localStatsHtml();
+
+        /* Уведомления сайта (отзывы, оценки, ответы, жалобы) */
+        var notes = Array.isArray(d.notifications) ? d.notifications : [];
+        var unseen = Number(d.notifications_unseen) || 0;
+        if (notes.length) {
+            html += '<div class="acc-section"><div class="acc-sec-head"><h3>Уведомления</h3>'
+                + (unseen ? '<button type="button" class="acc-seen-btn" data-action="mg-seen-notes">Прочитать все (' + unseen + ')</button>' : '<span>все прочитаны</span>')
+                + '</div>';
+            notes.slice(0, 12).forEach(function (n) {
+                html += '<div class="acc-note-item' + (n.seen ? '' : ' unread') + '">'
+                    + '<span class="acc-note-dot"></span>'
+                    + '<div class="acc-note-text">' + esc(n.text || '') + '<em>' + esc(n.created || '') + '</em></div>'
+                    + '</div>';
+            });
+            html += '</div>';
+        }
+
+        var isMod = (u.role === 'Модератор' || u.role === 'Владелец сайта');
+        var isOwner = (u.role === 'Владелец сайта');
         html += '<div class="acc-links">'
-            + accLink('/account/', emoIcon('↗'), 'Профиль на сайте', 'Смена пароля, безопасность, все разделы')
-            + accLink('/my-games/', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
-            + accLink('/two/', emoIcon('🌐'), 'Открыть сайт', 'iamxaos.pythonanywhere.com')
+            + accLink('profile', emoIcon('🪪'), 'Профиль и безопасность', 'Данные аккаунта, пароль, удаление')
+            + accLink('my-games', emoIcon('🎮'), 'Мои игры', 'Черновики, модерация, правка')
+            + accLink('add-game', emoIcon('＋'), 'Добавить игру', 'HTML, Python, ZIP или Godot Web')
+            + accLink('rooms', emoIcon('⚡'), 'Онлайн-комнаты', 'Игры на двоих по коду комнаты')
+            + accLink('lan', emoIcon('📶'), 'Игра по локальной сети (LAN)', 'Без интернета — Wi-Fi или точка доступа')
+            + accLink('news', emoIcon('📰'), 'Новости проекта', isOwner ? 'Чтение и публикация новостей' : 'Что нового на сайте')
+            + (isMod ? accLink('moderation', emoIcon('🛡️'), 'Модерация', isOwner ? 'Проверка игр, жалобы, модераторы' : 'Проверка игр и жалоб') : '')
+            + accSiteLink('/two/', 'Открыть сайт', 'iamxaos.pythonanywhere.com')
             + '</div>'
             + '<button type="button" class="btn ghost block acc-logout" data-action="account-logout">Выйти из аккаунта</button>'
             + '<div class="acc-swipe-hint">Свайп вправо по шторке или тап по фону — закрыть</div>';
@@ -1244,7 +1424,11 @@
             + '<button type="button" class="btn primary grow" data-action="play-community" data-id="' + Number(g.id) + '">' + ICON.play + ' Играть</button>'
             + dlBtn
             + '</div>'
+            + (g.multiplayer_enabled && !g.is_godot
+                ? '<button type="button" class="btn ghost block det-lan" data-action="mg-open-lan" data-id="' + Number(g.id) + '">📶 Игра по локальной сети (LAN)</button>'
+                : '')
             + note
+            + '<div class="det-extra" id="detExtra"></div>'
             + '<button type="button" class="det-site" data-action="open-site" data-url="/game/' + Number(g.id) + '/">Открыть страницу игры на сайте ↗</button>';
     }
 
@@ -1360,7 +1544,9 @@
                 k: gKey(g.id), kind: 'community', id: id,
                 name: g.name || 'Игра', author: g.author || 'Аноним', category: g.category || '',
                 description: g.description || '', code: code, cover: g.cover_image || '',
-                cart_color: g.cart_color || '', accent: accentFor(g), savedAt: Date.now()
+                cart_color: g.cart_color || '', accent: accentFor(g), savedAt: Date.now(),
+                multiplayer_enabled: !!g.multiplayer_enabled,
+                leaderboard_enabled: !!g.leaderboard_enabled
             };
             return dbSet(rec.k, rec).then(function () {
                 state.offline[rec.k] = rec;
@@ -1430,9 +1616,9 @@
     }
 
     /* ---------- Плеер ---------- */
-    function createGameFrame(code) {
+    function createGameFrame(code, sdkScript) {
         return '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">'
-            + MP_STUB
+            + (sdkScript || MP_STUB)
             + '<base href="' + SITE + '/">'
             + EXIT_SCRIPT + BRIDGE_SCRIPT
             + '<style>html,body{margin:0;padding:0;height:100%;overflow:auto;background:#000;color:#fff;}</style>'
@@ -1526,6 +1712,7 @@
         if (!state.player) return;
         state.player = null;
         clearPlayerTimer();
+        if (F && F.onPlayerClosed) { try { F.onPlayerClosed(); } catch (e) {} }
         var pl = $('player'), toastEl = $('toast');
         if (pl) { pl.classList.remove('open'); pl.setAttribute('aria-hidden', 'true'); }
         if (toastEl) toastEl.classList.remove('top');
@@ -1587,8 +1774,12 @@
         if (!code) { toast('У игры нет кода для запуска'); return; }
         var offline = !!(opts && opts.offline);
         statsRecordLaunch(gKey(g.id), g.name || 'Игра');
-        openPlayer({ title: g.name || 'Игра', subtitle: offline ? 'Офлайн-копия' : 'Онлайн', shareUrl: shareUrl });
-        setFrameHtml(createGameFrame(code));
+        var subtitle = (opts && opts.subtitle) || (offline ? 'Офлайн-копия' : 'Онлайн');
+        openPlayer({ title: g.name || 'Игра', subtitle: subtitle, shareUrl: shareUrl });
+        /* LAN-режим: вместо заглушки Multiplayer подставляем SDK, который
+           общается с родительским окном (см. mgs-lan.js). */
+        if (opts && opts.lan) state.player.lan = true;
+        setFrameHtml(createGameFrame(code, opts && opts.sdk));
     }
 
     function playCommunityById(id) {
@@ -1678,10 +1869,12 @@
             if (!state.catalog.length || Date.now() - state.catalogAt >= catalogTtl()) loadCatalog(false, true);
             if (getSession() && Date.now() - state.account.at >= ACCOUNT_TTL) loadAccount(false);
         }
+        if (F && F.onResume) { try { F.onResume(); } catch (e) {} }
     }
 
     function onBackButton() {
         if (state.player) { closePlayer(); return; }
+        if (F && F.onBack) { try { if (F.onBack()) return; } catch (e) {} }
         if (state.accountOpen) { closeAccount(); return; }
         if (state.detailId) { closeSheet(); return; }
         if (state.view !== 'home') { switchView('home'); return; }
@@ -1781,6 +1974,9 @@
             if (act === 'close-account') { closeAccount(); return; }
             if (act === 'account-refresh') { loadAccount(true); return; }
             if (act === 'account-logout') { accountLogout(); return; }
+            if (act === 'mg-screen') { if (F && F.open) F.open(t.getAttribute('data-screen'), { id: Number(t.getAttribute('data-id')) || 0 }); return; }
+            if (act === 'mg-open-lan') { if (F && F.open) F.open('lan', { id: Number(t.getAttribute('data-id')) || 0 }); return; }
+            if (act === 'mg-seen-notes') { markNotesSeen(); return; }
             if (act === 'open-site') { openSite(t.getAttribute('data-url')); return; }
             if (act === 'clear-cache') {
                 if (!window.confirm('Очистить сохранённый каталог? Скачанные игры останутся.')) return;
@@ -1811,6 +2007,7 @@
             }
             if (e.key === 'Escape') {
                 if (state.player) closePlayer();
+                else if (F && F.onBack && F.onBack()) { /* экран обработал возврат */ }
                 else if (state.accountOpen) closeAccount();
                 else if (state.detailId) closeSheet();
             }
@@ -1895,7 +2092,11 @@
             if (!state.player || !f || e.source !== f.contentWindow) return;
             var d = e.data;
             if (d === 'mg:exit' || (d && typeof d === 'object' && d.type === 'mg:exit')) { closePlayer(); return; }
-            if (d && typeof d === 'object' && d.type === 'mg:fetch') handleFrameFetch(e.source, d);
+            if (d && typeof d === 'object' && d.type === 'mg:fetch') { handleFrameFetch(e.source, d); return; }
+            /* Протокол Multiplayer из игры (LAN-режим и онлайн-комнаты) */
+            if (d && typeof d === 'object' && typeof d.type === 'string' && d.type.indexOf('mp') === 0 && F && F.onPlayerMessage) {
+                try { F.onPlayerMessage(d, f.contentWindow); } catch (err) {}
+            }
         });
     }
 
@@ -1950,6 +2151,42 @@
             hideBoot();
             if (state.online) loadCatalog(false, true);
         });
+    }
+
+    /* ---------- Публичный интерфейс для встроенных экранов (screens.js) ---------- */
+    var appApi = {
+        $: $, esc: esc, toast: toast, haptic: haptic, SITE: SITE, NATIVE: NATIVE, P: P, ncall: ncall,
+        state: state, apiCall: apiCall, apiUpload: apiUpload, fileToBase64: fileToBase64,
+        getSession: getSession, setSession: setSession, loadAccount: loadAccount,
+        renderAll: renderAll, renderAccount: renderAccount, accountLogin: accountLogin,
+        accountAfterDelete: accountAfterDelete, findGame: findGame, loadCatalog: loadCatalog,
+        playCommunity: playCommunity, closePlayer: closePlayer, openSite: openSite,
+        createGameFrame: createGameFrame,
+        copyText: copyText, safeUrl: safeUrl, accentFor: accentFor, letterOf: letterOf,
+        emoIcon: emoIcon, fmtDateTime: fmtDateTime, goodDate: function (iso) {
+            if (!iso) return '';
+            var d = new Date(iso);
+            if (isNaN(d.getTime())) return String(iso);
+            return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + fmtTime(d.getTime());
+        },
+        ICON: ICON, CATEGORIES: CATEGORIES, PLATFORMS: PLATFORMS, APP_VERSION: APP_VERSION,
+        isLoggedIn: function () { return !!getSession(); },
+        currentUsername: function () {
+            var s = getSession();
+            if (!s) return '';
+            return (state.account.data && state.account.data.user && state.account.data.user.username) || s.username || '';
+        },
+        currentRole: function () {
+            return (state.account.data && state.account.data.user && state.account.data.user.role) || '';
+        },
+        getGameFrame: function () { return $('gameFrame'); }
+    };
+    window.MGApp = appApi;
+    try {
+        if (typeof window.MGScreens === 'function') F = window.MGScreens(appApi);
+    } catch (e) {
+        F = null;
+        try { console.error('MGScreens init failed', e); } catch (e2) {}
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

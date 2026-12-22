@@ -67,6 +67,9 @@
                 <button type="button" class="link-btn" data-action="tab" data-tab="catalog">Все игры →</button>
             </div>
             <div class="mini-grid" id="homeCommunity"></div>
+
+            <!-- Новости проекта (заполняется из mgs.js, кэш на устройстве) -->
+            <div id="homeNews" hidden></div>
         </section>
 
         <!-- ============ КАТАЛОГ ============ -->
@@ -136,7 +139,7 @@
                 </div>
                 <div class="profile-info">
                     <div class="profile-name">Mini Игры</div>
-                    <div class="profile-ver">Версия <span id="appVersion">2.1.0</span> · локальный интерфейс</div>
+                    <div class="profile-ver">Версия <span id="appVersion">2.2.0</span> · локальный интерфейс</div>
                 </div>
                 <div class="p-chips">
                     <span class="p-chip">Дизайн внутри приложения</span>
@@ -144,7 +147,7 @@
                     <span class="p-chip">Офлайн-режим</span>
                     <span class="p-chip">Живой фон</span>
                 </div>
-                <p class="profile-text">Приложение больше не открывает сайт целиком: меню, каталог, плеер и скачанные игры находятся внутри APK. С сервера подгружаются только игры, данные каталога и статистика аккаунта.</p>
+                <p class="profile-text">Приложение больше не открывает сайт целиком: меню, каталог, плеер, профиль, загрузка игр, онлайн-комнаты, модерация, новости и LAN-игры находятся внутри APK. С сервера подгружаются только игры, данные каталога и аккаунта.</p>
             </div>
 
             <div class="sec-head"><h2>Аккаунт и онлайн</h2><span class="sec-note">сайт и приложение</span></div>
@@ -154,25 +157,40 @@
                     <span class="sl-text"><span class="sl-title">Статистика и достижения</span><span class="sl-sub">Уровень, серия дней, рекорды — прямо здесь</span></span>
                     <span class="sl-arrow">→</span>
                 </button>
-                <button type="button" class="site-link" data-action="open-site" data-url="/account/">
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="profile">
                     <span class="sl-ico">🪪</span>
-                    <span class="sl-text"><span class="sl-title">Профиль на сайте</span><span class="sl-sub">Смена пароля, безопасность, все разделы</span></span>
-                    <span class="sl-arrow">↗</span>
+                    <span class="sl-text"><span class="sl-title">Профиль и безопасность</span><span class="sl-sub">Вход и регистрация, смена пароля, удаление аккаунта</span></span>
+                    <span class="sl-arrow">→</span>
                 </button>
-                <button type="button" class="site-link" data-action="open-site" data-url="/my-games/">
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="my-games">
                     <span class="sl-ico">🎮</span>
-                    <span class="sl-text"><span class="sl-title">Мои игры</span><span class="sl-sub">Черновики, модерация, правка</span></span>
-                    <span class="sl-arrow">↗</span>
+                    <span class="sl-text"><span class="sl-title">Мои игры</span><span class="sl-sub">Черновики, модерация, тест, правка и удаление</span></span>
+                    <span class="sl-arrow">→</span>
                 </button>
-                <button type="button" class="site-link" data-action="open-site" data-url="/add-game/">
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="add-game">
                     <span class="sl-ico">＋</span>
-                    <span class="sl-text"><span class="sl-title">Добавить игру</span><span class="sl-sub">HTML, ZIP-проект или Godot Web</span></span>
-                    <span class="sl-arrow">↗</span>
+                    <span class="sl-text"><span class="sl-title">Добавить игру</span><span class="sl-sub">HTML, Python, ZIP-проект или Godot Web</span></span>
+                    <span class="sl-arrow">→</span>
                 </button>
-                <button type="button" class="site-link" data-action="open-site" data-url="/lobby/">
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="rooms">
                     <span class="sl-ico">⚡</span>
-                    <span class="sl-text"><span class="sl-title">Онлайн-комнаты</span><span class="sl-sub">Игры на двоих</span></span>
-                    <span class="sl-arrow">↗</span>
+                    <span class="sl-text"><span class="sl-title">Онлайн-комнаты</span><span class="sl-sub">Крестики-нолики, 4 в ряд и игры на двоих</span></span>
+                    <span class="sl-arrow">→</span>
+                </button>
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="lan">
+                    <span class="sl-ico">📶</span>
+                    <span class="sl-text"><span class="sl-title">Игра по локальной сети (LAN)</span><span class="sl-sub">Вдвоём без интернета — Wi-Fi или точка доступа</span></span>
+                    <span class="sl-arrow">→</span>
+                </button>
+                <button type="button" class="site-link" data-action="mg-screen" data-screen="news">
+                    <span class="sl-ico">📰</span>
+                    <span class="sl-text"><span class="sl-title">Новости проекта</span><span class="sl-sub">Что нового на сайте и в приложении</span></span>
+                    <span class="sl-arrow">→</span>
+                </button>
+                <button type="button" class="site-link" id="profileModLink" data-action="mg-screen" data-screen="moderation" hidden>
+                    <span class="sl-ico">🛡️</span>
+                    <span class="sl-text"><span class="sl-title">Модерация</span><span class="sl-sub">Проверка новых игр и жалоб на комментарии</span></span>
+                    <span class="sl-arrow">→</span>
                 </button>
                 <button type="button" class="site-link" data-action="open-site" data-url="/two/">
                     <span class="sl-ico">🌐</span>
@@ -278,6 +296,9 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="bg.js"></script>
+<script src="mgs-rooms.js"></script>
+<script src="mgs-lan.js"></script>
+<script src="mgs.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

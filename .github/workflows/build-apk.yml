@@ -14,6 +14,39 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - run: npm install
       - run: npx cap add android
+      - name: LAN-плагин (TCP-сервер и UDP-поиск в Wi-Fi)
+        run: |
+          DST=android/app/src/main/java/com/iamxaos/minigames
+          cp android-plugin/LanGamePlugin.java "$DST/LanGamePlugin.java"
+          python3 - <<'PY'
+          import re
+
+          p = 'android/app/src/main/java/com/iamxaos/minigames/MainActivity.java'
+          s = open(p, encoding='utf-8').read()
+          if 'registerPlugin' not in s:
+              if 'import android.os.Bundle;' not in s:
+                  s = s.replace('import com.getcapacitor.BridgeActivity;', 'import android.os.Bundle;\nimport com.getcapacitor.BridgeActivity;')
+              body = ('public class MainActivity extends BridgeActivity {\n'
+                      '    @Override\n'
+                      '    public void onCreate(Bundle savedInstanceState) {\n'
+                      '        registerPlugin(LanGamePlugin.class);\n'
+                      '        super.onCreate(savedInstanceState);\n'
+                      '    }\n'
+                      '}\n')
+              s = re.sub(r'public class MainActivity extends BridgeActivity\s*\{[^}]*\}\s*', body, s, count=1)
+          open(p, 'w', encoding='utf-8').write(s)
+
+          m = 'android/app/src/main/AndroidManifest.xml'
+          x = open(m, encoding='utf-8').read()
+          for perm in ('ACCESS_WIFI_STATE', 'CHANGE_WIFI_MULTICAST_STATE', 'ACCESS_NETWORK_STATE'):
+              if perm not in x:
+                  x = x.replace('</manifest>', '    <uses-permission android:name="android.permission.%s" />\n</manifest>' % perm)
+          if 'usesCleartextTraffic' not in x:
+              x = x.replace('android:allowBackup="true"', 'android:allowBackup="true"\n        android:usesCleartextTraffic="true"', 1)
+          open(m, 'w', encoding='utf-8').write(x)
+          print(open(p, encoding='utf-8').read())
+          print(x)
+          PY
       - name: Цвет системных панелей
         run: |
           F=android/app/src/main/res/values/styles.xml
